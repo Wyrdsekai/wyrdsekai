@@ -611,16 +611,26 @@ export function extractProse(text: string): string {
  */
 const NOW_LINE_ECHO = /^[ \t]*\[(?:Now|Asked):[^\]\n]*\]?[ \t]*(?:\n|$)/gm;
 
+const MEMORY_AGE_ECHO =
+  /^[ \t]*\((?:today|earlier today|yesterday|\d+ days ago|\d+ weeks? ago,\s+\d{1,2} [A-Za-z]+|\d{1,2} [A-Za-z]+|[A-Za-z]+ \d{4})\)[ \t]*(?:\n|$)/gim;
+
 /**
- * Her reply without a repeated date line. Every request she speaks from opens
- * its last user message with `[Now: …]`, and the phone had no strip, so a
- * model that copied the line had it said in the room as her words. Her own
- * words ("Now: the kettle") are not a date line and stay. The text comes back
- * as it is when there is nothing to strip.
+ * Her reply without a repeated date line or memory-age tag. Every request she
+ * speaks from opens its last user message with `[Now: …]`, and memories carry
+ * relative age tags such as `(yesterday)` or `(3 days ago)`. The phone strips
+ * echoed lines so they are never spoken aloud as her words. Her own words
+ * ("Now: the kettle") are not a date line and stay. The text comes back as it
+ * is when there is nothing to strip.
  */
 export function stripNowLineEcho(text: string): string {
-  if (!text || (!text.includes('[Now:') && !text.includes('[Asked:'))) return text;
-  const cleaned = text.replace(NOW_LINE_ECHO, '');
+  if (!text) return text;
+  let cleaned = text;
+  if (cleaned.includes('[Now:') || cleaned.includes('[Asked:')) {
+    cleaned = cleaned.replace(NOW_LINE_ECHO, '');
+  }
+  if (cleaned.includes('(')) {
+    cleaned = cleaned.replace(MEMORY_AGE_ECHO, '');
+  }
   return cleaned === text ? text : cleaned.trim();
 }
 

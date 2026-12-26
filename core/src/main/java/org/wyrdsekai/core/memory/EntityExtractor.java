@@ -7,11 +7,15 @@ import org.apache.pekko.actor.typed.javadsl.AskPattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.wyrdsekai.common.util.Json;
+import org.wyrdsekai.core.agent.MemoryAge;
 import org.wyrdsekai.core.inference.InferenceClient;
 import org.wyrdsekai.core.inference.NowLine;
 import org.wyrdsekai.core.inference.InferenceRouter;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -55,6 +59,9 @@ public final class EntityExtractor {
             Rules:
             - One entity per distinct fact. A sentence with multiple facts emits multiple entities.
             - "value" is the literal token from the input (case-preserved for names).
+            - For relative dates in plans or events (e.g. "tomorrow", "next weekend"), keep the
+              user's words and append the resolved calendar date in parentheses when today's date
+              is known, e.g. "next weekend (2026-06-13)".
             - "role" is optional (use null when not applicable).
             - If the statement is NOT a user fact (e.g. greeting, question, tool result),
               return {"entities": [], "relations": []}.
@@ -133,9 +140,29 @@ public final class EntityExtractor {
             String agentId,
             String factText,
             Duration timeout) {
+        return extract(router, scheduler, agentId, factText, timeout, Instant.now(), NowLine.zone());
+    }
+
+    /**
+     * Extract entities + relations anchored to {@code conversationTime}, stamping
+     * the conversation's calendar date on the request and resolving relative dates
+     * on extracted plans/events deterministically as a backstop.
+     */
+    public static CompletionStage<ExtractionResult> extract(
+            ActorRef<InferenceRouter.Command> router,
+            Scheduler scheduler,
+            String agentId,
+            String factText,
+            Duration timeout,
+            Instant conversationTime,
+            ZoneId zone) {
         if (router == null || factText == null || factText.isBlank()) {
             return CompletableFuture.completedFuture(ExtractionResult.empty());
         }
+
+        var when = conversationTime != null ? conversationTime : Instant.now();
+        var tz = zone != null ? zone : NowLine.zone();
+        var conversationDay = when.atZone(tz).toLocalDate();
 
         var requestId = "entity-extract-" + UUID.randomUUID();
         var prompt = PROMPT_TEMPLATE.formatted(escape(factText));
@@ -163,7 +190,7 @@ public final class EntityExtractor {
                                 null,           // topP
                                 null,           // presencePenalty
                                 null,           // repetitionPenalty
-                                true).withNow(NowLine.NONE),          // localOnly
+                                true).withNow(NowLine.date(when)),          // localOnly
                 timeout,
                 scheduler);
 
@@ -173,7 +200,7 @@ public final class EntityExtractor {
                 return ExtractionResult.empty();
             }
             if (response instanceof InferenceRouter.InferOk ok) {
-                return parse(ok.content());
+                return resolveRelativeDates(parse(ok.content()), conversationDay);
             }
             if (response instanceof InferenceRouter.InferError err) {
                 log.debug("EntityExtractor inference error: {}", err.error());
@@ -182,8 +209,23 @@ public final class EntityExtractor {
         });
     }
 
+    /**
+     * Deterministically append resolved ISO dates beside relative phrases on
+     * extracted entities (keeping the user's words intact) so "next weekend"
+     * never loses its calendar anchor even when a small model omits it.
+     */
+    public static ExtractionResult resolveRelativeDates(ExtractionResult result, LocalDate conversationDay) {
+        if (result == null || result.isEmpty() || conversationDay == null) return result;
+        var resolved = new ArrayList<EntityRecord>(result.entities().size());
+        for (var e : result.entities()) {
+            var val = MemoryAge.resolveRelativeDate(e.value(), conversationDay);
+            resolved.add(val.equals(e.value()) ? e : new EntityRecord(e.type(), e.role(), val));
+        }
+        return new ExtractionResult(List.copyOf(resolved), result.relations());
+    }
+
     /** Parse LLM JSON output into ExtractionResult. Tolerates code fences + trailing prose. */
-    static ExtractionResult parse(String content) {
+    public static ExtractionResult parse(String content) {
         if (content == null || content.isBlank()) return ExtractionResult.empty();
         var cleaned = stripCodeFences(content);
         // Find first '{' and last '}' to tolerate chatter around the JSON

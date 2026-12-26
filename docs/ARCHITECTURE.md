@@ -221,7 +221,19 @@ order, with periodic health checks (30 s default) and automatic fallback.
 
 `InferenceBackend` is a sealed interface permitting `LlamaServer`, `Ollama`,
 `VLLM`, `SGLang`, `Mlx`, `Cloud`, `ClaudeCli`, and `NatsRemote` — the last of
-which is how cross-zone and cross-household inference works. `LlamaServerManager`
+which is how cross-zone and cross-household inference works. When a household
+runs standalone [Hermod](https://github.com/Wyrdsekai/hermod) (0.4.0+),
+`core/.../hermod/HermodClient` and `HermodHttpCarrier` plug into `MeshDispatch`
+over Hermod's local Program API (`/v1/models`, `/v1/chat/completions`,
+`/v1/house/*`), carrying parallel errands and idle own-time turns while keeping
+per-request adapter steering and grammar-constrained turns on the local brain.
+`HermodMcpTransport` exposes Hermod's 8 house MCP tools as the `hermod`
+household service alongside any explicit stdio MCP command (with automatic
+child restart and re-initialization in `StdioTransportHandler`). For
+`--house` programs, `HermodProgramDoor` long-polls `/v1/house/serve` and
+answers via `/v1/house/answer` (enabled by `WYRDSEKAI_HERMOD_SERVE`, stopping
+cleanly on non-house keys), and `wyrd hermod setup` registers and saves the
+program key. `LlamaServerManager`
 spawns `llama-server` as a child process against a GGUF file, auto-detecting GPU
 layers.
 

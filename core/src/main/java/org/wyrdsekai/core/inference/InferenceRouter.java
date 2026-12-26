@@ -340,6 +340,9 @@ public class InferenceRouter extends AbstractBehavior<InferenceRouter.Command> {
     /** The household would not or could not take a turn after all: it goes the local way. */
     private record HouseholdDeclined(ChatRequest req, String why) implements Command {}
 
+    /** The household would not or could not take a single-shot InferRequest after all: it goes local. */
+    private record HouseholdInferDeclined(InferRequest req, String why) implements Command {}
+
     private record InferFailure(String requestId, String error,
                                  String failedBackend,
                                  InferenceClient.ChatRequest chatReq,
@@ -764,11 +767,15 @@ public class InferenceRouter extends AbstractBehavior<InferenceRouter.Command> {
     /**
      * Her own time goes to another machine of the house when the line here is busy and one is there.
      * Only her own time (a person's turn never leaves the brain that knows the room), only when
-     * someone's turn holds the slot or is waiting for it, and only when a household brain is
-     * advertised right now. True when the turn was handed over.
+     * someone's turn holds the slot or is waiting for it, only when the turn does not rely on
+     * local-only request fields (per-request LoRA/register steering or GBNF grammar, which Hermod
+     * strips on {@code /v1/chat/completions}), and only when a household brain is available right now.
+     * True when the turn was handed over.
      */
     private boolean tryHousehold(ChatRequest req) {
         if (classifyPriority(req.requestId()) != PRIORITY_AMBIENT) return false;
+        if (req.registerMix() != null && !req.registerMix().isEmpty()) return false;
+        if (req.grammar() != null && !req.grammar().isBlank()) return false;
         var carrier = MeshDispatch.installed();
         if (carrier == null) return false;
         boolean lineBusy = inferenceInFlightCount > 0 || !inferenceQueue.isEmpty();
@@ -830,6 +837,93 @@ public class InferenceRouter extends AbstractBehavior<InferenceRouter.Command> {
             return this;
         }
         executeChatRequest(d.req());
+        updateSnapshot();
+        return this;
+    }
+
+    /**
+     * Offload a single-shot background {@link InferRequest} (sleep forge, charge scoring,
+     * translation, safety/wording helpers) to an idle household brain when the local line is
+     * saturated. Requests carrying a GBNF grammar stay strictly local because Hermod's
+     * OpenAI-compatible allowlist strips {@code grammar}.
+     */
+    private boolean tryHousehold(InferRequest req) {
+        if (req.grammar() != null && !req.grammar().isBlank()) return false;
+        var carrier = MeshDispatch.installed();
+        if (carrier == null) return false;
+        boolean lineBusy = inferenceInFlightCount > 0 || !inferenceQueue.isEmpty();
+        if (!lineBusy) return false;
+        try {
+            if (!carrier.someoneElseCanTake()) return false;
+        } catch (RuntimeException e) {
+            return false;
+        }
+        executeInferViaHousehold(req, carrier);
+        return true;
+    }
+
+    private void executeInferViaHousehold(InferRequest req, MeshDispatch.Carrier carrier) {
+        var model = req.model() != null ? req.model() : defaultModel;
+        var messages = new ArrayList<InferenceClient.ChatMessage>();
+        if (req.systemPrompt() != null && !req.systemPrompt().isBlank()) {
+            messages.add(new InferenceClient.ChatMessage("system", req.systemPrompt()));
+        }
+        messages.add(new InferenceClient.ChatMessage("user", req.userMessage()));
+        var chatReq = new InferenceClient.ChatRequest(
+            model == null ? "default" : model,
+            stampToday(req.now(), messages),
+            req.maxTokens(), req.temperature(), null, null, null);
+        final String json;
+        try {
+            json = Json.mapper().writeValueAsString(chatReq);
+        } catch (Exception e) {
+            executeInferRequest(req);
+            return;
+        }
+        carriedByHousehold.add(req.requestId());
+        startedAt.putIfAbsent(req.requestId(), System.nanoTime());
+        log.info("Background inference {} goes to the household: the line here is busy ({} in flight, {} waiting)",
+            req.requestId(), inferenceInFlightCount, inferenceQueue.size());
+        var self = getContext().getSelf();
+        final long budget = Math.max(1, req.maxTokens());
+        CompletableFuture.supplyAsync(() -> carrier.carryChat(json, budget))
+            .thenAccept(out -> {
+                if (out == null || out.isBlank()) {
+                    self.tell(new HouseholdInferDeclined(req, "no machine took it"));
+                    return;
+                }
+                try {
+                    var resp = Json.mapper().readValue(out, InferenceClient.ChatResponse.class);
+                    var rawContent = resp.choices() != null && !resp.choices().isEmpty()
+                        ? resp.choices().getFirst().message().content()
+                        : "";
+                    var content = ActionParser.stripThinkTags(rawContent);
+                    if (content == null || content.isBlank()) content = rawContent;
+                    self.tell(new InferResult(req.requestId(), content, HOUSEHOLD, resp.usage(), req.replyTo()));
+                } catch (Exception e) {
+                    self.tell(new HouseholdInferDeclined(req, "unreadable answer: " + e.getMessage()));
+                }
+            })
+            .exceptionally(ex -> {
+                self.tell(new HouseholdInferDeclined(req, String.valueOf(ex.getMessage())));
+                return null;
+            });
+    }
+
+    private Behavior<Command> onHouseholdInferDeclined(HouseholdInferDeclined d) {
+        carriedByHousehold.remove(d.req().requestId());
+        log.info("Background inference {} comes back from the household ({}); the line here takes it",
+            d.req().requestId(), d.why());
+        if (isPaused()) {
+            d.req().replyTo().tell(new InferError(d.req().requestId(), pausedMessage()));
+            return this;
+        }
+        if (inferenceInFlightCount >= maxConcurrency) {
+            inferenceQueue.add(classifyPriority(d.req().requestId()), beingOf(d.req().replyTo()), System.currentTimeMillis(), d.req());
+            updateSnapshot();
+            return this;
+        }
+        executeInferRequest(d.req());
         updateSnapshot();
         return this;
     }
@@ -1015,6 +1109,7 @@ public class InferenceRouter extends AbstractBehavior<InferenceRouter.Command> {
                 .onMessage(InferFailure.class, this::onInferFailure)
                 .onMessage(ModelsDiscovered.class, this::onModelsDiscovered)
                 .onMessage(HouseholdDeclined.class, this::onHouseholdDeclined)
+                .onMessage(HouseholdInferDeclined.class, this::onHouseholdInferDeclined)
                 .onMessage(RetryAfterLoading.class, this::onRetryAfterLoading)
                 .onMessage(HealthCheckTick.class, this::onHealthCheckTick)
                 .onMessage(HealthCheckResult.class, this::onHealthCheckResult)
@@ -1040,6 +1135,7 @@ public class InferenceRouter extends AbstractBehavior<InferenceRouter.Command> {
             return this;
         }
         if (inferenceInFlightCount >= maxConcurrency) {
+            if (tryHousehold(req)) return this;
             if (inferenceQueue.size() >= MAX_QUEUE_SIZE) {
                 req.replyTo().tell(new InferError(req.requestId(),
                         "Inference queue full (" + MAX_QUEUE_SIZE + " pending)"));

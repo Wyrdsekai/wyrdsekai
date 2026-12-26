@@ -2166,6 +2166,21 @@ WYRDSEKAI_LLAMA_ENABLED=false
         }
     }
 
+    # Hint if a local Hermod 0.4.0 daemon is listening on :4220 and not yet wired.
+    $hCfg = Resolve-HermodConfig
+    if (-not $hCfg.Key) {
+        $hFound = $false
+        try {
+            $resp = Invoke-WebRequest -Uri "$($hCfg.Url)/v1/models" -TimeoutSec 1 -UseBasicParsing -ErrorAction Stop
+            if ($resp.StatusCode -eq 200) { $hFound = $true }
+        } catch {
+            if ($_.Exception.Response -and ([int]$_.Exception.Response.StatusCode) -eq 401) { $hFound = $true }
+        }
+        if ($hFound) {
+            Write-Info "Hermod detected at $($hCfg.Url) - run 'wyrd hermod setup' to join this house as a Program."
+        }
+    }
+
     Write-Ok "Setup complete."
     Write-Info "Next: 'wyrd start'"
     # Offer to add the install dir to the user PATH so 'wyrd' is callable anywhere.
@@ -2754,6 +2769,7 @@ function Invoke-Doctor {
     Invoke-DoctorRoomScripts
     Invoke-DoctorOllamaWindow
     Invoke-DoctorHostLoad
+    Invoke-DoctorHermod
     # Releases: this node, and the two programs it leans on
     if ((Get-UpdateMode) -ne 'off') {
         $inst = Get-InstalledRelease; $lat = Get-LatestRelease $ReleaseRepo
@@ -2842,6 +2858,8 @@ Inference:
                                        release-index model lifecycle (models-index.json)
   brain status|plan|setup|enable|disable
                                        single-model serving profile: one large sparse model on the drive port (opt-in)
+  hermod status|grants|models|proposals
+                                       inspect Hermod 0.4.0 house pool, grants, models, and proposals
 
 Coding:
   coding status                        show default backend + goose state
@@ -5997,6 +6015,236 @@ function Invoke-Phone {
 
 # Commands that are Linux/macOS-only by nature (systemd/docker/launchd, or not
 # yet ported). Honest stubs: say so, point at the working alternative, exit 3.
+function Resolve-HermodConfig {
+    $conf = Get-Conf
+    $url = if ($env:WYRDSEKAI_HERMOD_URL) { $env:WYRDSEKAI_HERMOD_URL }
+           elseif ($conf.Contains('WYRDSEKAI_HERMOD_URL')) { $conf['WYRDSEKAI_HERMOD_URL'] }
+           else { "http://127.0.0.1:4220" }
+    $url = $url.TrimEnd('/')
+    if ($url.EndsWith('/v1')) { $url = $url.Substring(0, $url.Length - 3) }
+    $key = if ($env:WYRDSEKAI_HERMOD_KEY) { $env:WYRDSEKAI_HERMOD_KEY.Trim() }
+           elseif ($conf.Contains('WYRDSEKAI_HERMOD_KEY')) { $conf['WYRDSEKAI_HERMOD_KEY'].Trim() }
+           else { "" }
+    if (-not $key) {
+        $kf = if ($env:WYRDSEKAI_HERMOD_KEY_FILE) { $env:WYRDSEKAI_HERMOD_KEY_FILE }
+              elseif ($conf.Contains('WYRDSEKAI_HERMOD_KEY_FILE')) { $conf['WYRDSEKAI_HERMOD_KEY_FILE'] }
+              else { Join-Path $DataDir "hermod.key" }
+        if ($kf -and (Test-Path $kf)) {
+            $rawKey = Get-Content -Path $kf -Raw -ErrorAction SilentlyContinue
+            if ($rawKey -match '\b(hermod-[A-Za-z0-9_-]+)\b') { $key = $Matches[1] }
+            elseif ($rawKey) {
+                $first = ($rawKey -split "`r?`n") | Where-Object { $_.Trim() -ne "" } | Select-Object -First 1
+                if ($first) { $key = $first.Trim() }
+            }
+        }
+    }
+    return @{ Url = $url; Key = $key }
+}
+
+function Invoke-DoctorHermod {
+    $cfg = Resolve-HermodConfig
+    if (-not $cfg.Key) { return }
+    try {
+        $headers = @{ Authorization = "Bearer $($cfg.Key)"; Accept = "application/json" }
+        $r = Invoke-RestMethod -Uri "$($cfg.Url)/v1/models" -Headers $headers -TimeoutSec 3
+        $count = if ($r.data) { @($r.data).Count } else { 0 }
+        Write-Host ("  hermod       : reachable at {0} ({1} model(s) advertised)" -f $cfg.Url, $count)
+    } catch {
+        Write-Warn2 ("hermod       : unreachable or refused at {0} ({1})" -f $cfg.Url, $_.Exception.Message)
+    }
+}
+
+function Invoke-Hermod {
+    $sub = if ($Rest.Count -ge 1) { $Rest[0].ToLower() } else { "help" }
+    if ($sub -in @("help", "-h", "--help")) {
+        Write-Host "Usage: wyrd hermod <setup|status|grants|models|proposals>"
+        Write-Host "  setup      register Wyrdsekai as a Hermod Program and save its key (--name, --url, --house)"
+        Write-Host "  status     show Program identity, reachability, and Hermod house status"
+        Write-Host "  grants     list what this house currently allows Wyrdsekai to do (/v1/house/can)"
+        Write-Host "  models     list models advertised by the Hermod house pool (/v1/models)"
+        Write-Host "  proposals  list Wyrdsekai's open Hermod proposals (/v1/house/proposed)"
+        Write-Host ""
+        Write-Host "Configure a Program key via The Safe (hermod.program.key), WYRDSEKAI_HERMOD_KEY,"
+        Write-Host "WYRDSEKAI_HERMOD_KEY_FILE, or $DataDir\hermod.key."
+        return
+    }
+    if ($sub -eq "setup") {
+        $hName = "wyrdsekai"
+        $hUrl = if ($env:WYRDSEKAI_HERMOD_URL) { $env:WYRDSEKAI_HERMOD_URL.TrimEnd("/") } else { "http://127.0.0.1:4220" }
+        $hHouse = $false
+        $hFromHouseAccount = $false
+        $hAccount = ""
+        $hRotate = $false
+        $i = 1
+        while ($i -lt $Rest.Count) {
+            $arg = $Rest[$i]
+            if ($arg -eq "--name" -and ($i + 1) -lt $Rest.Count) { $hName = $Rest[$i + 1]; $i += 2 }
+            elseif ($arg -like "--name=*") { $hName = $arg.Substring(7); $i++ }
+            elseif ($arg -eq "--url" -and ($i + 1) -lt $Rest.Count) { $hUrl = $Rest[$i + 1].TrimEnd("/"); $i += 2 }
+            elseif ($arg -like "--url=*") { $hUrl = $arg.Substring(6).TrimEnd("/"); $i++ }
+            elseif ($arg -eq "--house") { $hHouse = $true; $i++ }
+            elseif ($arg -eq "--account" -and ($i + 1) -lt $Rest.Count) { $hAccount = $Rest[$i + 1]; $i += 2 }
+            elseif ($arg -like "--account=*") { $hAccount = $arg.Substring(10); $i++ }
+            elseif ($arg -eq "--from-house-account") { $hFromHouseAccount = $true; $i++ }
+            elseif ($arg -eq "--person") { $hHouse = $false; $i++ }
+            elseif ($arg -eq "--rotate") { $hRotate = $true; $i++ }
+            elseif ($arg -in @("-h", "--help")) {
+                Write-Host "Usage: wyrd hermod setup [--name wyrdsekai] [--url http://127.0.0.1:4220] [--house [--account <user>]] [--from-house-account] [--rotate]"
+                Write-Host "  Default: registers a personal Hermod Program ('hermod program add <name>') and mints"
+                Write-Host "           its key ('hermod program key <name>') into $DataDir\hermod.key."
+                Write-Host "  --house  registers a Program of the House ('hermod program add <name> --house');"
+                Write-Host "           then run 'wyrd hermod setup --from-house-account' as that service account."
+                Write-Host "  --rotate mint a fresh key even if $DataDir\hermod.key already exists."
+                return
+            } else {
+                Write-Err2 "Unknown option: $arg"
+                exit 2
+            }
+        }
+        if (-not (Get-Command hermod -ErrorAction SilentlyContinue)) {
+            Write-Err2 "The 'hermod' CLI was not found on PATH."
+            Write-Host "Install Hermod 0.4.0 first (https://github.com/Wyrdsekai/hermod), then re-run 'wyrd hermod setup'."
+            exit 1
+        }
+        if (-not (Test-Path $DataDir)) { New-Item -ItemType Directory -Path $DataDir -Force | Out-Null }
+        $keyFile = if ($env:WYRDSEKAI_HERMOD_KEY_FILE) { $env:WYRDSEKAI_HERMOD_KEY_FILE } else { Join-Path $DataDir "hermod.key" }
+        if ($hHouse -and -not $hFromHouseAccount) {
+            Write-Info "Registering '$hName' as a Program of the House (--house)..."
+            if ($hAccount) { & hermod program add $hName --house --account $hAccount }
+            else { & hermod program add $hName --house }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $svcAcct = if ($hAccount) { $hAccount } else { $hName }
+            Write-Host ""
+            Write-Host "Next steps:"
+            Write-Host "  1. As the '$svcAcct' service account, mint and save the key:"
+            Write-Host "       wyrd hermod setup --from-house-account"
+            Write-Host "  2. Grant access in Hermod:"
+            Write-Host "       hermod allow $hName models"
+            Write-Host "       hermod allow everyone program:$hName"
+            Write-Host "  3. Restart Wyrdsekai: wyrd restart"
+            return
+        }
+        $key = ""
+        if ((Test-Path $keyFile) -and -not $hRotate) {
+            $existingRaw = (Get-Content -Path $keyFile -Raw -ErrorAction SilentlyContinue)
+            if ($existingRaw -match '\b(hermod-[A-Za-z0-9_-]+)\b') { $key = $Matches[1] }
+            elseif ($existingRaw) { $key = $existingRaw.Trim() }
+            Write-Info "Using existing Hermod key in $keyFile (pass --rotate to mint a new one)."
+        } else {
+            $rawOut = ""
+            if ($hFromHouseAccount) {
+                Write-Info "Minting Program-of-the-House key from this account ('hermod program key')..."
+                $rawOut = (& hermod program key | Out-String)
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } else {
+                & hermod can $hName *> $null
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Info "Registering personal Hermod Program '$hName'..."
+                    & hermod program add $hName
+                    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                }
+                Write-Info "Minting key via 'hermod program key $hName' (prompts for your Hermod PIN)..."
+                $rawOut = (& hermod program key $hName | Out-String)
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            if ($rawOut -match '\b(hermod-[A-Za-z0-9_-]+)\b') { $key = $Matches[1] }
+            if (-not $key) {
+                Write-Err2 "Could not parse a 'hermod-...' key from 'hermod program key' output."
+                exit 1
+            }
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($keyFile, "$key`n", $utf8NoBom)
+            Write-Ok "Saved Hermod Program key to $keyFile."
+        }
+        if ($hUrl -ne "http://127.0.0.1:4220") {
+            Write-Info "Set WYRDSEKAI_HERMOD_URL=$hUrl in $ConfFile."
+        }
+        try {
+            $r = Invoke-RestMethod -Uri "$hUrl/v1/models" -Headers @{ Authorization = "Bearer $key"; Accept = "application/json" } -TimeoutSec 5
+            $models = @($r.data | ForEach-Object { $_.id } | Where-Object { $_ })
+            if ($models.Count -eq 0) {
+                Write-Ok "Hermod is reachable at $hUrl (0 models granted yet)."
+                Write-Host "Next steps:"
+                Write-Host "  hermod allow $hName models     # allow Wyrdsekai to use house models"
+                Write-Host "  wyrd restart                   # load the key in the running server"
+            } else {
+                Write-Ok ("Hermod is reachable at {0} ({1} model(s): {2})." -f $hUrl, $models.Count, ($models -join ", "))
+                Write-Host "Next: run 'wyrd restart' so the running server picks up $keyFile."
+            }
+        } catch {
+            Write-Warn2 ("Hermod was not reachable at {0} ({1}) - start Hermod ('hermod serve') then run 'wyrd hermod status'." -f $hUrl, $_.Exception.Message)
+        }
+        return
+    }
+    if ($sub -notin @("status", "grants", "list", "models", "proposals")) {
+        Write-Err2 "Usage: wyrd hermod <setup|status|grants|models|proposals>"
+        exit 2
+    }
+    $cfg = Resolve-HermodConfig
+    if (-not $cfg.Key) {
+        Write-Err2 "No Hermod Program key found (checked WYRDSEKAI_HERMOD_KEY, WYRDSEKAI_HERMOD_KEY_FILE, and $DataDir\hermod.key)."
+        Write-Host "If you stored the key in The Safe under 'hermod.program.key', the running server uses it directly."
+        Write-Host "To register Wyrdsekai as a Program of a Hermod 0.4.0 house:"
+        Write-Host "  wyrd hermod setup                       # personal program (prompts for Hermod PIN)"
+        Write-Host "  wyrd hermod setup --house --account wyrdsekai  # dedicated house-program account"
+        exit 1
+    }
+    $headers = @{ Authorization = "Bearer $($cfg.Key)"; Accept = "application/json" }
+    try {
+        switch ($sub) {
+            "models" {
+                $r = Invoke-RestMethod -Uri "$($cfg.Url)/v1/models" -Headers $headers -TimeoutSec 15
+                $models = @($r.data | ForEach-Object { $_.id } | Where-Object { $_ })
+                if ($models.Count -eq 0) { Write-Host "No models currently advertised by the Hermod house." }
+                else { $models | ForEach-Object { Write-Host $_ } }
+            }
+            { $_ -in @("grants", "list") } {
+                $r = Invoke-RestMethod -Method Post -Uri "$($cfg.Url)/v1/house/can" -Headers $headers -ContentType "application/json" -Body "{}" -TimeoutSec 15
+                $lines = @($r.lines)
+                if ($lines.Count -eq 0) { Write-Host "nothing yet" }
+                else { $lines | ForEach-Object { Write-Host ("{0}  {1}" -f $_.id, $_.text) } }
+            }
+            "proposals" {
+                $r = Invoke-RestMethod -Method Post -Uri "$($cfg.Url)/v1/house/proposed" -Headers $headers -ContentType "application/json" -Body "{}" -TimeoutSec 15
+                $items = @($r.proposed)
+                if ($items.Count -eq 0) { Write-Host "you proposed nothing in the last week" }
+                else { $items | ForEach-Object { Write-Host ("{0}  {1}  {2}" -f $_.number, $_.change, $_.became) } }
+            }
+            "status" {
+                $me = Invoke-RestMethod -Method Post -Uri "$($cfg.Url)/v1/house/me" -Headers $headers -ContentType "application/json" -Body "{}" -TimeoutSec 15
+                $modelsResp = Invoke-RestMethod -Uri "$($cfg.Url)/v1/models" -Headers $headers -TimeoutSec 15
+                $st = Invoke-RestMethod -Method Post -Uri "$($cfg.Url)/v1/house/status" -Headers $headers -ContentType "application/json" -Body "{}" -TimeoutSec 15
+                $models = @($modelsResp.data | ForEach-Object { $_.id } | Where-Object { $_ })
+                $person = if ($me.person) { $me.person } else { "(unknown)" }
+                $house = if ($me.house) { $me.house } else { "(none)" }
+                Write-Host ("Hermod URL : {0}" -f $cfg.Url)
+                Write-Host ("Program    : {0} (house: {1})" -f $person, $house)
+                Write-Host ("Models ({0}) : {1}" -f $models.Count, $(if ($models.Count -gt 0) { $models -join ", " } else { "none" }))
+                $machines = @($st.machines)
+                if ($machines.Count -gt 0) {
+                    Write-Host ""
+                    foreach ($m in $machines) {
+                        $mname = [string]$m.name + $(if ($m.here) { " (here)" } else { "" })
+                        if (-not $m.there) {
+                            Write-Host ("{0,-24}  away" -f $mname)
+                        } else {
+                            $offers = @($m.offers)
+                            if ($offers.Count -eq 0) { Write-Host ("{0,-24}  here" -f $mname) }
+                            for ($i = 0; $i -lt $offers.Count; $i++) {
+                                $label = if ($i -eq 0) { $mname } else { "" }
+                                Write-Host ("{0,-24}  {1,-28}  {2}" -f $label, $offers[$i].what, $offers[$i].state)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } catch {
+        Write-Err2 ("Hermod request failed ({0}): {1}" -f $cfg.Url, $_.Exception.Message)
+        exit 1
+    }
+}
+
 $script:WindowsStubCommands = @(
     "daemon","relay-server","rendezvous","web","reseed","embed-migrate",
     "embedding-model","verify-release","residency","connect","bond",
@@ -6027,6 +6275,7 @@ switch ($Command.ToLower()) {
     "inference" { Invoke-Inference }
     "model"     { Invoke-Model }
     "brain"     { Invoke-Brain }
+    "hermod"    { Invoke-Hermod }
     "relay"     { Invoke-Relay }
     "join"      { Invoke-Join }
     "household" { Invoke-Household }

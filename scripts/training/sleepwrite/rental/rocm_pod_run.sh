@@ -33,7 +33,7 @@ $PIP install -q --upgrade pip
 t0=$(date +%s)
 $PIP install -q --index-url https://stable.repo.amd.com/rocm/whl-next/ "torch[device-$GFX]" 2>&1 | tail -2 | sed 's/^/     /'
 $PIP install -q "transformers==5.15.0" "peft==0.20.0" "accelerate==1.14.0" safetensors gguf sentencepiece numpy 2>&1 | tail -1 | sed 's/^/     /'
-$PIP install -q "flash-linear-attention==0.5.2" "fla-core==0.5.2" 2>/dev/null || say "     flash-linear-attention skipped (the model's own path is used)"
+$PIP install -q "flash-linear-attention==0.6.1" "fla-core==0.6.1" 2>/dev/null || say "     flash-linear-attention skipped (the model's own path is used)"
 say "     installed in $(( $(date +%s) - t0 )) s"
 $PY - <<'PYV' 2>&1 | sed 's/^/     /'
 import torch; print("torch", torch.__version__, "hip", torch.version.hip, "cuda-api", torch.cuda.is_available())

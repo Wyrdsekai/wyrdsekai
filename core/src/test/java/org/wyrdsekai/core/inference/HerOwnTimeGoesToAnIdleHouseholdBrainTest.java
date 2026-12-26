@@ -2,6 +2,7 @@ package org.wyrdsekai.core.inference;
 
 import com.typesafe.config.ConfigFactory;
 import org.apache.pekko.actor.testkit.typed.javadsl.ActorTestKit;
+import org.apache.pekko.actor.typed.ActorRef;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -11,8 +12,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -34,9 +36,9 @@ class HerOwnTimeGoesToAnIdleHouseholdBrainTest {
     /** The brain here: one slot, answers only when the test releases a request by a word in it. */
     static final class LocalBrain implements InferenceBackend.NatsRemote.RemoteCaller {
         record Pending(InferenceClient.ChatRequest request, CompletableFuture<InferenceClient.ChatResponse> future) {}
-        final java.util.List<Pending> pending = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final List<Pending> pending = new CopyOnWriteArrayList<>();
         @Override public CompletableFuture<InferenceClient.ChatResponse> call(String target, String source,
-                InferenceClient.ChatRequest request, java.util.function.Consumer<String> cb) {
+                InferenceClient.ChatRequest request, Consumer<String> cb) {
             var f = new CompletableFuture<InferenceClient.ChatResponse>();
             pending.add(new Pending(request, f));
             return f;
@@ -77,7 +79,7 @@ class HerOwnTimeGoesToAnIdleHouseholdBrainTest {
             new InferenceClient.Usage(in, out, in + out));
     }
 
-    private static InferenceRouter.ChatRequest chat(String id, org.apache.pekko.actor.typed.ActorRef<InferenceRouter.InferResponse> to, String text) {
+    private static InferenceRouter.ChatRequest chat(String id, ActorRef<InferenceRouter.InferResponse> to, String text) {
         return new InferenceRouter.ChatRequest(id, "m", List.of(new InferenceClient.ChatMessage("user", text)), 64, 0.0, to, "here");
     }
 
@@ -162,5 +164,92 @@ class HerOwnTimeGoesToAnIdleHouseholdBrainTest {
         Thread.sleep(200);
         brain.answer("comes back", "served here at last");
         assertThat(her.expectMessageClass(InferenceRouter.InferOk.class, Duration.ofSeconds(5)).content()).isEqualTo("served here at last");
+    }
+
+    @Test
+    void own_time_carrying_register_mix_or_grammar_stays_on_local_brain() throws Exception {
+        var brain = new LocalBrain();
+        var laptop = new Laptop();
+        MeshDispatch.install(laptop);
+        var router = testKit.spawn(InferenceRouter.create(List.of(), "m", null));
+        router.tell(new InferenceRouter.SetNatsRemoteCaller(brain));
+        router.tell(new InferenceRouter.AddRemoteBackend("here", "llama-server", "nats://here", List.of("m"), 100));
+        Thread.sleep(150);
+        var person = testKit.<InferenceRouter.InferResponse>createTestProbe();
+        var her = testKit.<InferenceRouter.InferResponse>createTestProbe();
+
+        // Hold the local slot with a person's turn.
+        router.tell(chat("p-hold", person.ref(), "holding local"));
+        Thread.sleep(100);
+
+        // Own-time turn carrying per-request register/LoRA mix must NOT offload (Hermod strips lora).
+        var styled = new InferenceRouter.ChatRequest(
+            "o-styled" + InferenceRouter.OWN_TIME_TAG, "m",
+            List.of(new InferenceClient.ChatMessage("user", "styled own thought")),
+            64, 0.0, her.ref(), "here", null, null, null, null, null, null, null,
+            false, Map.of("species", 1.0));
+        router.tell(styled);
+
+        // Own-time turn carrying GBNF grammar must NOT offload (Hermod strips grammar).
+        var gram = new InferenceRouter.ChatRequest(
+            "o-gram" + InferenceRouter.OWN_TIME_TAG, "m",
+            List.of(new InferenceClient.ChatMessage("user", "grammar own thought")),
+            64, 0.0, her.ref(), "here", "root ::= \"ok\"");
+        router.tell(gram);
+
+        her.expectNoMessage(Duration.ofMillis(300));
+        assertThat(laptop.carried.get()).as("neither styled nor grammar turn may cross to Hermod").isZero();
+
+        brain.answer("holding local", "person done");
+        person.expectMessageClass(InferenceRouter.InferOk.class, Duration.ofSeconds(5));
+        brain.answer("styled own thought", "styled locally");
+        assertThat(her.expectMessageClass(InferenceRouter.InferOk.class, Duration.ofSeconds(5)).content()).isEqualTo("styled locally");
+        brain.answer("grammar own thought", "grammar locally");
+        assertThat(her.expectMessageClass(InferenceRouter.InferOk.class, Duration.ofSeconds(5)).content()).isEqualTo("grammar locally");
+        assertThat(laptop.carried.get()).isZero();
+    }
+
+    @Test
+    void busy_line_background_infer_request_crosses_unless_it_carries_grammar() throws Exception {
+        var brain = new LocalBrain();
+        var laptop = new Laptop();
+        MeshDispatch.install(laptop);
+        var router = testKit.spawn(InferenceRouter.create(List.of(), "m", null));
+        router.tell(new InferenceRouter.SetNatsRemoteCaller(brain));
+        router.tell(new InferenceRouter.AddRemoteBackend("here", "llama-server", "nats://here", List.of("m"), 100));
+        Thread.sleep(150);
+        var person = testKit.<InferenceRouter.InferResponse>createTestProbe();
+        var bg = testKit.<InferenceRouter.InferResponse>createTestProbe();
+
+        // Hold the local slot with a person's turn.
+        router.tell(chat("p-hold-bg", person.ref(), "holding for bg test"));
+        Thread.sleep(100);
+
+        // Plain single-shot InferRequest (e.g. charge scoring / sleep forge) crosses to the laptop.
+        router.tell(new InferenceRouter.InferRequest(
+            "bg-1", "m", "score this", "a warm evening", 64, 0.1, bg.ref()));
+        var offloaded = bg.expectMessageClass(InferenceRouter.InferOk.class, Duration.ofSeconds(5));
+        assertThat(offloaded.content()).isEqualTo("from the laptop");
+        assertThat(laptop.carried.get()).isEqualTo(1);
+        assertThat(laptop.lastJson).contains("a warm evening");
+
+        // Grammar-constrained InferRequest must stay local even while the line is busy.
+        router.tell(new InferenceRouter.InferRequest(
+            "bg-gram", "m", "classify", "strict output", 64, 0.0, bg.ref(), "root ::= \"yes\" | \"no\""));
+        bg.expectNoMessage(Duration.ofMillis(250));
+        assertThat(laptop.carried.get()).isEqualTo(1);
+
+        // When the laptop declines an InferRequest, it falls back cleanly to the local queue.
+        laptop.takes = false;
+        router.tell(new InferenceRouter.InferRequest(
+            "bg-decline", "m", "translate", "hola mundo", 64, 0.1, bg.ref()));
+        bg.expectNoMessage(Duration.ofMillis(250));
+
+        brain.answer("holding for bg test", "person done");
+        person.expectMessageClass(InferenceRouter.InferOk.class, Duration.ofSeconds(5));
+        brain.answer("strict output", "yes");
+        assertThat(bg.expectMessageClass(InferenceRouter.InferOk.class, Duration.ofSeconds(5)).content()).isEqualTo("yes");
+        brain.answer("hola mundo", "hello world");
+        assertThat(bg.expectMessageClass(InferenceRouter.InferOk.class, Duration.ofSeconds(5)).content()).isEqualTo("hello world");
     }
 }

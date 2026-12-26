@@ -276,6 +276,33 @@ One computer with a good graphics card can think for the rest of the house.
 
 Together they let a laptop with no graphics card run a companion that thinks on the desktop upstairs.
 
+### Connecting to a Hermod house pool
+
+If your household runs [Hermod](https://github.com/Wyrdsekai/hermod) (0.4.0 or later), Wyrdsekai can join the house as a Program over Hermod's local HTTP API and MCP instead of managing its own mesh. When a Program key is configured, Wyrdsekai routes companion errands (`bunshin`) and idle own-time turns through Hermod's `/v1/chat/completions` when local inference is busy with a person, exposes Hermod's house tools as the `hermod` MCP service, and wires the Ward Room grant stone to read the program's standing grants from Hermod. Turns that need local adapter weights (such as the single-model register mix) or constrained grammar stay on the local brain.
+
+To enroll Wyrdsekai in Hermod:
+
+```bash
+# Personal program (under your own login):
+wyrd hermod setup
+
+# Or a Program of the House (under a dedicated service account, also accepts incoming `hermod say`):
+wyrd hermod setup --house --account wyrdsekai
+# then, as that service account:
+wyrd hermod setup --from-house-account
+```
+
+You can also store the key in The Safe under `hermod.program.key` (`wyrd cred set hermod.program.key`). Inspect the connection with `wyrd hermod status`, `wyrd hermod grants`, `wyrd hermod models`, and `wyrd hermod proposals`. When registered as a `--house` program, other programs and people in the house can also address Wyrdsekai directly (`hermod say wyrdsekai "..."` or `"@mia ..."`).
+
+| Setting | Default | What it does |
+|---|---|---|
+| `WYRDSEKAI_HERMOD_URL` | `http://127.0.0.1:4220` | Address of Hermod's local Program API. |
+| `WYRDSEKAI_HERMOD_KEY` | (unset) | Hermod Program Bearer key (`hermod-…`). Prefer The Safe (`hermod.program.key`) or `WYRDSEKAI_HERMOD_KEY_FILE`. |
+| `WYRDSEKAI_HERMOD_KEY_FILE` | `<data>/hermod.key` | File holding the Hermod Program key. |
+| `WYRDSEKAI_HERMOD_MODEL` | (first advertised) | Model id to request from Hermod when offloading errands. |
+| `WYRDSEKAI_HERMOD_MCP_COMMAND` | (built-in HTTP bridge) | Optional stdio command for Hermod MCP (for example `hermod mcp wyrdsekai`). When left empty and a Program key is configured, Wyrdsekai bridges Hermod's 8 MCP tools over the local HTTP API. |
+| `WYRDSEKAI_HERMOD_SERVE` | `true` | Listen for incoming house questions on Hermod's Program door (`POST /v1/house/serve`). Active only for `--house` programs; stops cleanly if Hermod refuses. |
+
 ## Search and memory: embeddings
 
 Wyrdsekai searches the library, the Study and a companion's memories in two ways. One matches words. The other matches meaning, using lists of numbers called embeddings. An embedding model turns text into those numbers. It runs in one of two places.

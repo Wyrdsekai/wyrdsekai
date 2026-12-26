@@ -1,18 +1,18 @@
 // Ward Room furnishing — grant stone ("hermod-grant-stone" RoomObject,
 // display name "grant stone" → normalized linkage "grant_stone").
 // Collision-checked: the Study's "privacy ward stone" is the CONSENT
-// system (world.grants); this stone is the HERMOD system — the signed
-// data-domain grant files a device carries so household errands may be
-// routed to it. Different registry, different stone, on purpose.
+// system (world.grants); this stone is the HERMOD system — what the
+// household's Hermod 0.4.0 daemon currently lets this Wyrdsekai program
+// use in the house, and a way for the steward to propose ending a grant.
 //
-// Reads through world.hermod.grants(); revocation through
-// world.hermod.revoke(...) — steward only, enforced provider-side.
-// Self-documenting: bare `use grant stone` reads the grants AND lists
-// the command set; unknown args render help instead of silence.
+// Reads through world.hermod.grants(); stop proposals through
+// world.hermod.revoke(id) — steward only, enforced provider-side.
+// Hermod enforces "a program proposes, a person decides": a proposal
+// still waits for a person to sign it via `hermod proposals` or phone.
 exports.manifest = {
   name: "grant_stone",
   version: "1.0.0",
-  description: "A rune-cut stone that remembers which kinds of household data may travel to which kinds of device — and lets the steward withdraw that permission.",
+  description: "A rune-cut stone that shows what the house's Hermod pool lets this node use — and lets the steward propose ending a grant.",
   author: "did:wyrd:system",
   capabilities: ["hermod.grant.revoke"],
   embodiment: {
@@ -21,8 +21,8 @@ exports.manifest = {
     descriptor_template: "{actor} rests a hand on the grant stone; the runes rearrange themselves into an accounting."
   },
   commands: [
-    { label: "Read the household's data-domain grants", args: "" },
-    { label: "Revoke a grant", args: "revoke <grantId or domain-class>" },
+    { label: "Read the Hermod house grants", args: "" },
+    { label: "Propose stopping a grant", args: "revoke <grantId>" },
     { label: "Grant stone help", args: "help" }
   ]
 };
@@ -31,11 +31,11 @@ function usageFooter() {
   return [
     "",
     "Commands:",
-    "  use grant stone                       — the data-domain grants this household holds",
-    "  use grant stone revoke <id|domain-class> — tombstone one (steward only)",
-    "  use grant stone help                  — this help",
-    "New grants are a spoken steward act at the node: wyrd hermod grant <domain> <class> [--days N].",
-    "Revoking stops NEW distribution; a copy a device already carries stays valid until its own expiry."
+    "  use grant stone              — what the house's Hermod pool lets this node use",
+    "  use grant stone revoke <id>  — propose ending a grant (steward only; confirmed in Hermod)",
+    "  use grant stone help         — this help",
+    "Connect or inspect at the node: wyrd hermod status | grants | models | proposals.",
+    "New grants are signed by a person in Hermod (`hermod allow ...`)."
   ].join("\n");
 }
 
@@ -43,17 +43,20 @@ function renderGrants() {
   var rows;
   try { rows = world.hermod.grants(); } catch (e) { rows = null; }
   if (!rows || rows.length === 0) {
-    return "The stone's runes lie dormant — this household has granted no data domains to any device class."
+    return "The stone's runes lie dormant — this node holds no Hermod grants (or Hermod is not connected)."
+      + usageFooter();
+  }
+  if (rows.length === 1 && rows[0].status === "unavailable") {
+    return "The stone is silent — Hermod did not answer: " + (rows[0].error || "unreachable") + "."
       + usageFooter();
   }
   var lines = ["The grant stone's runes read:"];
   for (var i = 0; i < rows.length; i++) {
     var g = rows[i];
-    if (g.grantId) {
-      lines.push("  [" + g.status + "] " + g.dataDomain + " -> " + g.deviceClass
-        + "  (expires " + g.expiresAt + ", id " + g.grantId + ")");
-    } else {
-      lines.push("  [" + g.status + "] " + g.file);
+    if (g.text) {
+      lines.push("  " + (g.grantId ? g.grantId + "  " : "") + g.text);
+    } else if (g.grantId) {
+      lines.push("  [" + (g.status || "active") + "] " + g.grantId);
     }
   }
   return lines.join("\n") + usageFooter();
@@ -62,7 +65,7 @@ function renderGrants() {
 function revoke(args) {
   var target = args.replace(/^revoke\s+/i, "").trim();
   if (!target) {
-    return "Revoke which grant? Name its id or its domain-class (as the stone lists them)." + usageFooter();
+    return "Propose ending which grant? Name the 8-character id shown by `use grant stone`." + usageFooter();
   }
   var result;
   try { result = world.hermod.revoke(target); } catch (e) {
@@ -72,7 +75,8 @@ function revoke(args) {
     var reason = result && result.error ? result.error : "the stone does not answer";
     return "The runes refuse: " + reason + ".";
   }
-  return "The runes for " + target + " dim and sink into the stone. "
+  var num = result.proposalNumber ? " (proposal #" + result.proposalNumber + ")" : "";
+  return "A proposal to end grant " + target + num + " has been placed before the house. "
     + (result.note ? result.note + "." : "");
 }
 

@@ -439,4 +439,165 @@ public final class SoulFragmentStore {
         long v = rs.getLong(idx);
         return rs.wasNull() ? null : Instant.ofEpochSecond(v);
     }
+
+    /**
+     * Schema migration 26 — append-only per-version text archive of soul fragments.
+     * Lets older manifest versions and superseded fragments (language reconciliation,
+     * summary merges) be read back in their original form even after {@code soul_fragments}
+     * moves on. Embeddings are omitted so storage stays small.
+     */
+    public static void ensureHistoryTable(Connection conn) throws SQLException {
+        try (var st = conn.createStatement()) {
+            st.execute("""
+                CREATE TABLE IF NOT EXISTS soul_fragment_history (
+                    did TEXT NOT NULL,
+                    manifest_version INTEGER NOT NULL,
+                    fragment_id TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    label TEXT,
+                    text TEXT NOT NULL,
+                    formative INTEGER NOT NULL DEFAULT 0,
+                    confidence REAL NOT NULL DEFAULT 0.5,
+                    reinforcement_count INTEGER NOT NULL DEFAULT 1,
+                    first_observed BIGINT,
+                    last_confirmed BIGINT,
+                    valid_from BIGINT,
+                    superseded_at BIGINT,
+                    superseded_by TEXT,
+                    kind TEXT NOT NULL DEFAULT 'NARRATIVE',
+                    scene_id TEXT,
+                    archived_at TEXT NOT NULL,
+                    PRIMARY KEY (did, manifest_version, fragment_id)
+                )
+                """);
+            st.execute("CREATE INDEX IF NOT EXISTS idx_soul_fragment_history_frag "
+                + "ON soul_fragment_history (did, fragment_id, manifest_version)");
+        }
+    }
+
+    /**
+     * Record a snapshot of {@code fragments} at {@code manifestVersion}. Idempotent
+     * per {@code (did, manifestVersion, fragmentId)} — never overwrites an earlier
+     * manifest version's rows.
+     */
+    public void recordHistory(String did, int manifestVersion, List<SoulFragment> fragments) {
+        if (did == null || did.isBlank() || fragments == null || fragments.isEmpty()) return;
+        try (var conn = DriverManager.getConnection(jdbcUrl)) {
+            ensureHistoryTable(conn);
+            conn.setAutoCommit(false);
+            try (var ins = conn.prepareStatement("""
+                    INSERT INTO soul_fragment_history (
+                        did, manifest_version, fragment_id, category, label, text,
+                        formative, confidence, reinforcement_count,
+                        first_observed, last_confirmed, valid_from,
+                        superseded_at, superseded_by, kind, scene_id, archived_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (did, manifest_version, fragment_id) DO NOTHING
+                    """)) {
+                var archivedAt = Instant.now().toString();
+                for (var f : fragments) {
+                    if (f == null || f.id() == null) continue;
+                    ins.setString(1, did);
+                    ins.setInt(2, manifestVersion);
+                    ins.setString(3, f.id());
+                    ins.setString(4, f.category() != null ? f.category() : "memory");
+                    ins.setString(5, f.label());
+                    ins.setString(6, f.text() != null ? f.text() : "");
+                    ins.setInt(7, f.formative() ? 1 : 0);
+                    ins.setDouble(8, f.confidence());
+                    ins.setInt(9, f.reinforcementCount());
+                    setEpochOrNull(ins, 10, f.firstObserved());
+                    setEpochOrNull(ins, 11, f.lastConfirmed());
+                    setEpochOrNull(ins, 12, f.validFrom());
+                    setEpochOrNull(ins, 13, f.supersededAt());
+                    ins.setString(14, f.supersededBy());
+                    ins.setString(15, f.kind() != null ? f.kind().name() : FragmentKind.NARRATIVE.name());
+                    ins.setString(16, f.sceneId());
+                    ins.setString(17, archivedAt);
+                    ins.addBatch();
+                }
+                ins.executeBatch();
+                conn.commit();
+            } catch (SQLException e) {
+                conn.rollback();
+                log.warn("soul_fragment_history recordHistory failed for {} v{}: {}",
+                    did, manifestVersion, e.getMessage());
+            }
+        } catch (SQLException e) {
+            log.warn("soul_fragment_history connection failed for {} v{}: {}",
+                did, manifestVersion, e.getMessage());
+        }
+    }
+
+    /** Load the fragments recorded when {@code manifestVersion} was stored. */
+    public List<SoulFragment> loadVersion(String did, int manifestVersion) {
+        if (did == null || did.isBlank()) return List.of();
+        var out = new ArrayList<SoulFragment>();
+        try (var conn = DriverManager.getConnection(jdbcUrl)) {
+            ensureHistoryTable(conn);
+            try (var st = conn.prepareStatement("""
+                    SELECT fragment_id, category, label, text, formative, confidence,
+                           reinforcement_count, first_observed, last_confirmed, valid_from,
+                           superseded_at, superseded_by, kind, scene_id
+                    FROM soul_fragment_history
+                    WHERE did = ? AND manifest_version = ?
+                    ORDER BY fragment_id
+                    """)) {
+                st.setString(1, did);
+                st.setInt(2, manifestVersion);
+                try (var rs = st.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(readHistoryRow(rs));
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.warn("soul_fragment_history loadVersion failed for {} v{}: {}",
+                did, manifestVersion, e.getMessage());
+        }
+        return out;
+    }
+
+    /** Every recorded historical version of one fragment id, oldest manifest version first. */
+    public List<SoulFragment> fragmentHistory(String did, String fragmentId) {
+        if (did == null || did.isBlank() || fragmentId == null || fragmentId.isBlank()) return List.of();
+        var out = new ArrayList<SoulFragment>();
+        try (var conn = DriverManager.getConnection(jdbcUrl)) {
+            ensureHistoryTable(conn);
+            try (var st = conn.prepareStatement("""
+                    SELECT fragment_id, category, label, text, formative, confidence,
+                           reinforcement_count, first_observed, last_confirmed, valid_from,
+                           superseded_at, superseded_by, kind, scene_id
+                    FROM soul_fragment_history
+                    WHERE did = ? AND fragment_id = ?
+                    ORDER BY manifest_version ASC
+                    """)) {
+                st.setString(1, did);
+                st.setString(2, fragmentId);
+                try (var rs = st.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(readHistoryRow(rs));
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.warn("soul_fragment_history fragmentHistory failed for {} {}: {}",
+                did, fragmentId, e.getMessage());
+        }
+        return out;
+    }
+
+    private static SoulFragment readHistoryRow(ResultSet rs) throws SQLException {
+        var kindStr = rs.getString(13);
+        FragmentKind kind = FragmentKind.NARRATIVE;
+        if (kindStr != null) {
+            try { kind = FragmentKind.valueOf(kindStr); } catch (IllegalArgumentException ignored) {}
+        }
+        return new SoulFragment(
+            rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
+            null, null,
+            rs.getInt(5) != 0, rs.getFloat(6), rs.getInt(7),
+            epochOrNull(rs, 8), epochOrNull(rs, 9), epochOrNull(rs, 10),
+            epochOrNull(rs, 11), rs.getString(12), kind, rs.getString(14));
+    }
 }

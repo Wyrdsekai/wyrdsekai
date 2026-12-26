@@ -229,6 +229,7 @@ public final class SqlSoulStore implements SoulStore, AutoCloseable {
         // already holds the truth — readers (post-Phase-3) will be correct.
         if (fragmentStore != null && manifest.did() != null) {
             fragmentStore.replaceAll(manifest.did(), manifest.soulFragments());
+            fragmentStore.recordHistory(manifest.did(), manifest.manifestVersion(), manifest.soulFragments());
         }
         // F7b Phase 2.3: reconcile manifest's embedded bonds list into
         // the canonical bonds table. Idempotent upsert by bond_id; the
@@ -329,6 +330,33 @@ public final class SqlSoulStore implements SoulStore, AutoCloseable {
             return Optional.empty();
         } catch (Exception e) {
             log.error("Failed to load soul manifest {} v{}: {}", did, version, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Load a past manifest version with the fragments recorded at THAT version
+     * (from {@code soul_fragment_history}) rather than today's live canonical table.
+     * Falls back to blob fragments if no history rows exist for that version.
+     */
+    public Optional<SoulManifest> loadHistorical(String did, int version) {
+        try (var conn = connection();
+             var stmt = conn.prepareStatement(
+                 "SELECT manifest_json FROM soul_manifests WHERE did = ? AND version = ?")) {
+            stmt.setString(1, did);
+            stmt.setInt(2, version);
+            var rs = stmt.executeQuery();
+            if (!rs.next()) return Optional.empty();
+            var fromBlob = mapper.readValue(rs.getString("manifest_json"), SoulManifest.class);
+            if (fragmentStore != null) {
+                var historical = fragmentStore.loadVersion(did, version);
+                if (!historical.isEmpty()) {
+                    return Optional.of(fromBlob.withFragments(historical));
+                }
+            }
+            return Optional.of(fromBlob);
+        } catch (Exception e) {
+            log.error("Failed to load historical soul manifest {} v{}: {}", did, version, e.getMessage());
             return Optional.empty();
         }
     }

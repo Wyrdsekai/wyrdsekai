@@ -409,18 +409,17 @@ public interface ItemWorldApiProvider {
     }
 
     /**
-     * hermod data-domain grants held by this household (the flat files a
-     * device carries). Each entry: {@code grantId, dataDomain,
-     * deviceClass, issuedAt, expiresAt, status, file}.
+     * Hermod 0.4.0 house grants currently held by this program ({@code POST /v1/house/can}).
+     * Each entry: {@code grantId, text, status} (or {@code status="unavailable", error}).
      */
     default List<Map<String, Object>> hermodGrantsList() { return List.of(); }
 
     /**
-     * Tombstone a hermod grant by id or {@code domain-class} stem
-     * (steward only — the gate lives in the provider, never the script).
+     * Propose stopping a Hermod grant by its id ({@code POST /v1/house/propose},
+     * {@code change=stop}, steward only — the gate lives in the provider, never the script).
      */
-    default Map<String, Object> hermodGrantRevoke(String grantIdOrStem) {
-        return Map.of("ok", false, "error", "hermod grants not available here");
+    default Map<String, Object> hermodGrantRevoke(String grantId) {
+        return Map.of("ok", false, "error", "hermod is not connected on this node");
     }
 
     /**

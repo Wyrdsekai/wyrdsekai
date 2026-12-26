@@ -6,6 +6,7 @@ import org.wyrdsekai.core.library.LibraryResearchLedger;
 import org.wyrdsekai.core.library.ReadingLedger;
 import org.wyrdsekai.core.library.LibraryYesReports;
 import org.wyrdsekai.core.soul.BondNameStore;
+import org.wyrdsekai.core.soul.SoulFragmentStore;
 
 import java.time.Instant;
 import org.slf4j.Logger;
@@ -142,6 +143,7 @@ public final class SchemaInitializer {
         runMigration(conn, 23, "recipe_queue_node_version", () -> migrateRecipeQueueNodeVersion(conn));
         runMigration(conn, 24, "library_asks", () -> LibraryAsks.ensure(conn));
         runMigration(conn, 25, "reading_notes", () -> ReadingLedger.ensureNotes(conn));
+        runMigration(conn, 26, "soul_fragment_history", () -> SoulFragmentStore.ensureHistoryTable(conn));
 
         // Retry deferred indexes after migrations
         for (var statement : cleaned.split(";")) {
@@ -166,7 +168,7 @@ public final class SchemaInitializer {
      * {@link DataVersion} so an OLDER binary opening a NEWER data dir can refuse
      * instead of silently mangling tables it doesn't understand. Append-only.
      */
-    public static final int SCHEMA_VERSION = 25;
+    public static final int SCHEMA_VERSION = 26;
 
     @FunctionalInterface
     private interface Migration { void run() throws SQLException; }

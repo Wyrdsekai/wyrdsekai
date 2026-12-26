@@ -3118,6 +3118,9 @@ public final class ActionParser {
         if (cleaned.indexOf("[Now:") >= 0 || cleaned.indexOf("[Asked:") >= 0) {
             cleaned = NOW_LINE_ECHO.matcher(cleaned).replaceAll("");
         }
+        if (cleaned.indexOf('(') >= 0) {
+            cleaned = MemoryAge.stripAgeEcho(cleaned);
+        }
         if (cleaned.indexOf("[drives") >= 0) {
             cleaned = DRIVES_PREFIX.matcher(cleaned).replaceAll("");
         }

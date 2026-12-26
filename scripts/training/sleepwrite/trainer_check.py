@@ -153,7 +153,9 @@ def main():
         import fla  # noqa: F401
         result["checks"]["fla"] = getattr(fla, "__version__", "present")
     except Exception as e:
-        result["checks"]["fla"] = f"absent ({type(e).__name__}); the model's torch fallback is used, slower"
+        detail = str(e).splitlines()[0][:120] if str(e) else ""
+        why = f"{type(e).__name__}: {detail}" if detail else type(e).__name__
+        result["checks"]["fla"] = f"absent ({why}); the model's torch fallback is used, slower"
 
     result["ok"] = not reasons and not cpu_only
     write(result, as_pass=result["ok"])

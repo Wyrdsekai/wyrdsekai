@@ -228,15 +228,6 @@ actual class TokenStore actual constructor() {
         return prefs.getBoolean(KEY_DEBUG_MODE, false)
     }
 
-    actual fun saveHermodConsent(enabled: Boolean) {
-        prefs.putBoolean(KEY_HERMOD_CONSENT, enabled)
-        prefs.flush()
-    }
-
-    actual fun loadHermodConsent(): Boolean {
-        return prefs.getBoolean(KEY_HERMOD_CONSENT, false)
-    }
-
     actual fun saveMcpUsername(name: String) { prefs.put(KEY_MCP_USERNAME, name); prefs.flush() }
     actual fun loadMcpUsername(): String? = prefs.get(KEY_MCP_USERNAME, null)
     actual fun saveMcpPassword(password: String) { prefs.put(KEY_MCP_PASSWORD, password); prefs.flush() }
@@ -324,7 +315,6 @@ actual class TokenStore actual constructor() {
         const val KEY_ON_DEVICE_MODEL_OPT_IN = "wyrd_on_device_model_opt_in"
         const val KEY_API_BASE_URL = "wyrd_api_base_url"
         const val KEY_DEBUG_MODE = "wyrd_debug_mode"
-        const val KEY_HERMOD_CONSENT = "wyrd_hermod_consent"
         const val KEY_ZONE_KEY = "wyrd_zone_key"
         const val KEY_HOME_CA_FP = "wyrd_home_ca_fp"
         const val KEY_LAN_HTTPS = "wyrd_lan_https"

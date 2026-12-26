@@ -1,6 +1,8 @@
 package org.wyrdsekai.e2e.tier2;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import org.apache.pekko.actor.typed.ActorRef;
+import org.apache.pekko.actor.typed.javadsl.AskPattern;
 import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -14,7 +16,7 @@ import org.wyrdsekai.e2e.infra.TestWebSocketClient;
 
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.wyrdsekai.e2e.infra.E2eAssertions.*;
@@ -82,21 +84,77 @@ class BunshinDispatchE2ETest {
         }
     }
 
+    private static CompanionActor.BridgeStateResponse queryState(
+            ActorRef<CompanionActor.Command> companion) throws Exception {
+        return AskPattern.<CompanionActor.Command, CompanionActor.BridgeStateResponse>ask(
+                companion,
+                CompanionActor.BridgeQueryState::new,
+                Duration.ofSeconds(5),
+                server.system().scheduler())
+            .toCompletableFuture()
+            .get(6, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Wait until any initial greeting / proactive observation turn finishes and
+     * ensure the companion is back in the player's room before dispatching.
+     *
+     * <p>During startup, the 9B model can run a proactive observation on player
+     * arrival and emit {@code go_to_room(home)}, moving Wyrd to
+     * {@code home-companion-wyrd} right before {@code TestDispatchBunshin} fires.
+     * When that happened, Wyrd narrated both the split and the bunshin return in
+     * her Home room while the test WebSocket waited alone in {@code nexus}.</p>
+     */
+    private static void ensureCompanionSettledInRoom(
+            ActorRef<CompanionActor.Command> companion,
+            TestWebSocketClient ws,
+            String expectedRoomId) throws Exception {
+        long settleDeadline = System.currentTimeMillis() + Duration.ofSeconds(35).toMillis();
+        // Give the greeting/proactive trigger a brief beat to start, then wait until IDLE.
+        nextProseOrNull(ws, Duration.ofSeconds(2));
+        while (System.currentTimeMillis() < settleDeadline) {
+            var st = queryState(companion);
+            if (!"THINKING".equalsIgnoreCase(st.state())) {
+                // Drain any prose that arrived as the turn completed (short quiet window).
+                if (nextProseOrNull(ws, Duration.ofSeconds(1)) == null) {
+                    break;
+                }
+            } else {
+                nextProseOrNull(ws, Duration.ofSeconds(1));
+            }
+        }
+        var state = queryState(companion);
+        if (!expectedRoomId.equals(state.roomId())) {
+            companion.tell(new CompanionActor.BridgeGo(expectedRoomId));
+            long moveDeadline = System.currentTimeMillis() + Duration.ofSeconds(10).toMillis();
+            while (System.currentTimeMillis() < moveDeadline) {
+                if (expectedRoomId.equals(queryState(companion).roomId())) {
+                    break;
+                }
+                Thread.sleep(100);
+            }
+            // Drain arrival notice so post-dispatch prose starts clean.
+            while (nextProseOrNull(ws, Duration.ofMillis(500)) != null) {
+                // drain
+            }
+        }
+    }
+
     @Test
     void bunshin_dispatch_runs_to_narration() throws Exception {
         try (var ws = TestWebSocketClient.connect(server.baseUrl())) {
-            ws.waitForRoomState(Duration.ofSeconds(10));
-            // Drain the greeting (real inference — can take 10-20s) and any
-            // follow-on prose so we only see post-dispatch messages.
-            for (int i = 0; i < 3; i++) {
-                var drained = nextProseOrNull(ws, Duration.ofSeconds(30));
-                if (drained == null) break;
-            }
+            var roomState = ws.waitForRoomState(Duration.ofSeconds(10));
+            var roomId = roomState.path("room").path("roomId").asText("nexus");
 
             // Fire the bunshin directly. The companion ref is registered by
             // ZoneGuardian at spawn time; same lookup other tier-2 tests use.
             var companion = ZoneGuardian.getCompanionRef(null, COMPANION_ID);
             assertNotNull(companion, "[HARD] companion actor ref not found for " + COMPANION_ID);
+
+            ensureCompanionSettledInRoom(companion, ws, roomId);
+            assertEquals(roomId, queryState(companion).roomId(),
+                "[HARD] companion should be in " + roomId + " before dispatch");
+
             companion.tell(new CompanionActor.TestDispatchBunshin(
                 "In one sentence, name the most obvious exit from this room.",
                 DISPATCH_MAX_TOKENS, DISPATCH_MAX_STEPS, DISPATCH_WALL_CLOCK));

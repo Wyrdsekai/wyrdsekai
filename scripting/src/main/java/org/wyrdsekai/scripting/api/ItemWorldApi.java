@@ -3272,12 +3272,10 @@ public class ItemWorldApi {
     // ─── hermod grants API (Ward Room grant stone) ───────────────
 
     /**
-     * The household's hermod data-domain grants — the signed files a
-     * device carries so domain-scoped errands may be routed to it.
-     * Reading is open; revocation is Tier 6 and steward-gated in the
-     * provider. Revoking tombstones the household's copy (stops new
-     * distribution) — an already-carried copy stays valid until its own
-     * expiry; there is no recall of a signature.
+     * This program's Hermod 0.4.0 house grants — read via {@code POST /v1/house/can}
+     * from the local Hermod daemon. Reading is open; proposing a stop is Tier 6 and
+     * steward-gated in the provider, and still requires a person's confirmation in
+     * Hermod ({@code hermod proposals} / phone app).
      */
     public static class HermodApi {
         private final ItemWorldApiProvider provider;
@@ -3288,17 +3286,17 @@ public class ItemWorldApi {
             this.caps = caps == null ? ItemCapabilitySet.UNRESTRICTED : caps;
         }
 
-        /** Grants held: {@code grantId, dataDomain, deviceClass, issuedAt, expiresAt, status, file}. */
+        /** Grants held: {@code grantId, text, status} (or {@code status="unavailable", error}). */
         @HostAccess.Export
         public List<Map<String, Object>> grants() {
             return provider.hermodGrantsList();
         }
 
-        /** Tombstone a grant by id or {@code domain-class} stem. Tier 6, steward only. */
+        /** Propose stopping a Hermod grant by its 8-digit id. Tier 6, steward only. */
         @HostAccess.Export
-        public Map<String, Object> revoke(String grantIdOrStem) {
+        public Map<String, Object> revoke(String grantId) {
             caps.require("hermod.grant.revoke");
-            return provider.hermodGrantRevoke(grantIdOrStem);
+            return provider.hermodGrantRevoke(grantId);
         }
     }
 

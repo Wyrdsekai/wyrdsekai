@@ -560,6 +560,31 @@
           "default": "true"
         },
         {
+          "key": "WYRDSEKAI_HERMOD_URL",
+          "description": "Hermod 0.4.0 local Program API base URL",
+          "default": "http://127.0.0.1:4220"
+        },
+        {
+          "key": "WYRDSEKAI_HERMOD_KEY_FILE",
+          "description": "path to Hermod Program key file (default <data>/hermod.key; prefer The Safe slot hermod.program.key)",
+          "default": ""
+        },
+        {
+          "key": "WYRDSEKAI_HERMOD_MODEL",
+          "description": "preferred Hermod model id for offloaded turns (empty = first advertised)",
+          "default": ""
+        },
+        {
+          "key": "WYRDSEKAI_HERMOD_MCP_COMMAND",
+          "description": "optional stdio command for Hermod MCP (e.g. hermod mcp wyrdsekai); empty = HTTP bridge when key is set",
+          "default": ""
+        },
+        {
+          "key": "WYRDSEKAI_HERMOD_SERVE",
+          "description": "accept incoming questions from the Hermod house (--house programs; stops cleanly otherwise)",
+          "default": "true"
+        },
+        {
           "key": "WYRDSEKAI_OLLAMA_ENABLED",
           "description": "Ollama backend",
           "default": "false"

@@ -50,8 +50,18 @@ public class McpServerManager {
             ? keyStore.resolveAuth(config) : null;
 
         var handler = McpTransportFactory.create(config, authHeader);
+        return connect(config, handler, authHeader != null && !authHeader.isBlank());
+    }
+
+    /** Connect a caller-supplied transport handler (for in-process HTTP bridges such as Hermod). */
+    public List<String> connect(McpServiceConfig config, McpTransportHandler handler) throws Exception {
+        return connect(config, handler, true);
+    }
+
+    private List<String> connect(McpServiceConfig config, McpTransportHandler handler,
+                                 boolean isAuthed) throws Exception {
         var initResult = handler.initialize();
-        if (authHeader != null && !authHeader.isBlank()) authenticated.add(config.id()); else authenticated.remove(config.id());
+        if (isAuthed) authenticated.add(config.id()); else authenticated.remove(config.id());
 
         log.info("MCP server '{}' initialized: {} v{} (transport: {})",
             config.id(),

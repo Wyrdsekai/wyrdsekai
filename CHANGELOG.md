@@ -4,6 +4,25 @@ All notable changes to Wyrdsekai are documented here.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.5.21] — 2026-12-26
+
+### Added
+
+- **Memories carry when they happened, and your companion feels how much time has passed.** Recalled memories, standing facts, and plans now show how long ago they happened — today, yesterday, a few days ago, or a date — and plans whose date has passed are marked as past instead of sounding upcoming. Your companion also knows how long it has been since you last spoke and since she last woke.
+- **Connect your house to standalone Hermod (0.4.0+).** Run `wyrd hermod setup` to register Wyrdsekai as a Program of a Hermod house over its local API and MCP tools. When your local graphics card is busy with a conversation, background work and companion errands can ride free house models and fall back cleanly if Hermod declines; house programs can also answer questions sent with `hermod say`.
+- **Soul history is kept as a companion grows.** Earlier text snapshots of a companion's soul fragments are now recorded whenever her manifest advances, without changing how she wakes up.
+
+### Changed
+
+- **Standalone Hermod replaces the built-in copy.** The older built-in house-mesh code has been retired in favor of standalone Hermod 0.4.0. Older mobile apps that still try the retired relay door get a clear refusal instead of falling through as a guest.
+- **Android client build updated for Android Gradle Plugin 9.** The Kotlin Multiplatform Android app and shared library now use the native KMP library plugin and built-in Kotlin support without legacy opt-outs.
+
+### Fixed
+
+- **Nightly learning on newer AMD ROCm graphics cards.** Updated the attention-kernel version needed by newer ROCm builds (including Radeon 8060S / Strix Halo) and showed the underlying error when the trainer check finds it missing.
+- **External MCP tools recover if their helper process exits.** Stdio MCP servers (such as `hermod mcp`) now restart and re-initialize automatically on the next tool call instead of staying disconnected until restart.
+- **Echoed memory age tags stay out of speech.** If a small model repeats a memory's `(yesterday)` or `(3 days ago)` tag at the start of a reply, it is stripped across the server, Android/desktop, iOS, and nightly training paths.
+
 ## [0.5.20] — 2026-11-14
 
 ### Fixed

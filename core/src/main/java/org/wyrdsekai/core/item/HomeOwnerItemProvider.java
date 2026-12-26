@@ -7,7 +7,7 @@ import org.slf4j.LoggerFactory;
 import org.wyrdsekai.common.home.Grant;
 import org.wyrdsekai.common.home.RelayAdminOp;
 import org.wyrdsekai.core.agent.AgentCostTracker;
-import org.wyrdsekai.core.hermod.HermodGrantStore;
+import org.wyrdsekai.core.hermod.HermodClient;
 import org.wyrdsekai.core.home.RelayGovernor;
 import org.wyrdsekai.core.home.RelayGovernance;
 import org.wyrdsekai.core.economy.CountingHouseGateway;
@@ -86,7 +86,7 @@ public final class HomeOwnerItemProvider extends VisitorItemProvider {
     private AuthService authService;
     private InviteService inviteService;
     private WardService wardService;
-    private HermodGrantStore hermodGrantStore;
+    private HermodClient hermodClient;
     private ParentalControlService parentalService;
     private MaintenanceService maintenanceService;
     private StewardAuditLog securityAuditLog;
@@ -218,9 +218,9 @@ public final class HomeOwnerItemProvider extends VisitorItemProvider {
         return this;
     }
 
-    /** Wire hermod data-domain grants (world.hermod grants/revoke). */
-    public HomeOwnerItemProvider withHermodGrants(HermodGrantStore s) {
-        this.hermodGrantStore = s;
+    /** Wire the Hermod 0.4.0 Program HTTP client (world.hermod grants/revoke). */
+    public HomeOwnerItemProvider withHermodClient(HermodClient c) {
+        this.hermodClient = c;
         return this;
     }
 
@@ -1449,46 +1449,53 @@ public final class HomeOwnerItemProvider extends VisitorItemProvider {
     }
 
     /**
-     * hermod data-domain grants: reading is open to the household;
-     * revocation is the steward's alone. HermodGrantStore carries no
-     * caller check — the gate lives HERE, same discipline as wards.
+     * Hermod 0.4.0 grants held by this program in the house: reading is open
+     * to the household; proposing a stop is the steward's alone (and still
+     * requires a person's confirmation in Hermod).
      */
     @Override
     public List<Map<String, Object>> hermodGrantsList() {
-        if (hermodGrantStore == null) return List.of();
-        var out = new ArrayList<Map<String, Object>>();
-        for (var v : hermodGrantStore.list()) {
-            var row = new LinkedHashMap<String, Object>();
-            if (v.grant() != null) {
-                row.put("grantId", v.grant().grantId());
-                row.put("dataDomain", v.grant().dataDomain());
-                row.put("deviceClass", v.grant().grantedToDeviceClass());
-                row.put("issuedAt", v.grant().issuedAt().toString());
-                row.put("expiresAt", v.grant().expiresAt().toString());
+        if (hermodClient == null || !hermodClient.isConfigured()) return List.of();
+        try {
+            var out = new ArrayList<Map<String, Object>>();
+            for (var line : hermodClient.can()) {
+                var row = new LinkedHashMap<String, Object>();
+                row.put("grantId", line.id());
+                row.put("text", line.text());
+                row.put("status", "active");
+                out.add(row);
             }
-            row.put("status", v.status());
-            row.put("file", v.fileName());
-            out.add(row);
+            return out;
+        } catch (Exception e) {
+            var msg = (e.getMessage() == null || e.getMessage().isBlank())
+                ? "hermod did not answer (" + e.getClass().getSimpleName() + ")"
+                : e.getMessage();
+            log.warn("hermod grants list failed: {}", msg);
+            return List.of(Map.of("status", "unavailable", "error", msg));
         }
-        return out;
     }
 
     @Override
-    public Map<String, Object> hermodGrantRevoke(String grantIdOrStem) {
-        if (hermodGrantStore == null) {
-            return Map.of("ok", false, "error", "hermod grants not available here");
+    public Map<String, Object> hermodGrantRevoke(String grantId) {
+        if (hermodClient == null || !hermodClient.isConfigured()) {
+            return Map.of("ok", false, "error", "hermod is not connected on this node");
         }
         if (!isSteward()) {
             return Map.of("ok", false, "error", "steward only");
         }
-        var revoked = hermodGrantStore.revoke(grantIdOrStem);
-        if (revoked == null) return Map.of("ok", false, "error", "no such grant");
-        return Map.of("ok", true,
-            "grantId", revoked.grant() != null ? revoked.grant().grantId() : "",
-            "file", revoked.fileName(),
-            // Signatures cannot be recalled — say so where the steward acts.
-            "note", "household copy tombstoned; a copy already carried by a "
-                + "device stays valid until its own expiry");
+        if (grantId == null || grantId.isBlank()) {
+            return Map.of("ok", false, "error", "grant id required");
+        }
+        try {
+            var res = hermodClient.propose(Map.of("change", "stop", "id", grantId.trim()));
+            return Map.of("ok", true,
+                "grantId", grantId.trim(),
+                "proposalNumber", res.number(),
+                "note", res.text());
+        } catch (Exception e) {
+            return Map.of("ok", false, "error",
+                e.getMessage() == null ? "hermod refused the proposal" : e.getMessage());
+        }
     }
 
     /** The rows as given, their codes removed unless the acting person is the steward. */

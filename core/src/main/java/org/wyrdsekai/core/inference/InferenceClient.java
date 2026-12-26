@@ -395,13 +395,18 @@ public final class InferenceClient {
 
     /**
      * Health check: hit the given path to verify the server is up.
+     * Sends {@code Authorization: Bearer <apiKey>} when a key is configured
+     * (required by authenticated endpoints such as Hermod's {@code GET /v1/models}).
      */
     public CompletableFuture<Boolean> healthCheck(String path) {
-        var req = HttpRequest.newBuilder()
+        var builder = HttpRequest.newBuilder()
             .uri(URI.create(baseUrl + path))
             .timeout(Duration.ofSeconds(5))
-            .GET()
-            .build();
+            .GET();
+        if (apiKey != null && !apiKey.isBlank()) {
+            builder.header("Authorization", "Bearer " + apiKey);
+        }
+        var req = builder.build();
 
         return httpClient.sendAsync(req, HttpResponse.BodyHandlers.ofString())
             .thenApply(resp -> resp.statusCode() == 200)

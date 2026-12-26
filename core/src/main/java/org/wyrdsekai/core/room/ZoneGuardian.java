@@ -1660,6 +1660,19 @@ public class ZoneGuardian extends AbstractBehavior<ZoneGuardian.Command> {
 
         var companionRef = companions.get(targetId);
         if (companionRef == null) {
+            var lowered = targetId.toLowerCase();
+            companionRef = companions.get("companion-" + lowered);
+            if (companionRef == null) {
+                for (var entry : companions.entrySet()) {
+                    var k = entry.getKey().toLowerCase();
+                    if (k.equals(lowered) || k.equals("companion-" + lowered)) {
+                        companionRef = entry.getValue();
+                        break;
+                    }
+                }
+            }
+        }
+        if (companionRef == null) {
             cmd.replyTo().tell(new CompanionActor.BudDelegateResponse(
                 cmd.requestId(), "Companion not found: " + targetId));
             return this;

@@ -9,9 +9,11 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * #1037 — SQL persistence for per-turn conversation history
@@ -53,11 +55,15 @@ public final class ConversationTurnStore {
 
     public void recordTurn(String companionDid, String bondholderDid, String role,
                            String content, String roomId) {
+        recordTurn(companionDid, bondholderDid, role, content, System.currentTimeMillis(), roomId);
+    }
+
+    public void recordTurn(String companionDid, String bondholderDid, String role,
+                           String content, long tsMs, String roomId) {
         if (companionDid == null || bondholderDid == null
                 || role == null || content == null || content.isBlank()) {
             return;
         }
-        long ts = System.currentTimeMillis();
         try (Connection conn = DriverManager.getConnection(jdbcUrl);
              PreparedStatement ps = conn.prepareStatement(
                  "INSERT INTO conversation_turns"
@@ -67,7 +73,7 @@ public final class ConversationTurnStore {
             ps.setString(2, bondholderDid);
             ps.setString(3, role);
             ps.setString(4, content);
-            ps.setLong(5, ts);
+            ps.setLong(5, tsMs);
             if (roomId == null) ps.setNull(6, Types.VARCHAR);
             else                ps.setString(6, roomId);
             ps.executeUpdate();
@@ -147,6 +153,35 @@ public final class ConversationTurnStore {
         }
         Collections.reverse(out);
         return out;
+    }
+
+    /**
+     * Timestamp of the most recent line heard from {@code bondholderDid} strictly
+     * before {@code beforeMs} — lets the conversation lane know how long it has been
+     * even when the last exchange fell outside the 12-hour lookback window.
+     */
+    public Optional<Instant> lastHeardBefore(String companionDid, String bondholderDid, long beforeMs) {
+        if (companionDid == null || bondholderDid == null) return Optional.empty();
+        try (Connection conn = DriverManager.getConnection(jdbcUrl);
+             PreparedStatement ps = conn.prepareStatement(
+                 "SELECT ts_ms FROM conversation_turns "
+                     + "WHERE companion_did = ? AND bondholder_did = ? AND turn_role = ? AND ts_ms < ? "
+                     + "ORDER BY ts_ms DESC, id DESC LIMIT 1")) {
+            ps.setString(1, companionDid);
+            ps.setString(2, bondholderDid);
+            ps.setString(3, ROLE_HEARD);
+            ps.setLong(4, beforeMs);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    long ts = rs.getLong(1);
+                    if (ts > 0L) return Optional.of(Instant.ofEpochMilli(ts));
+                }
+            }
+        } catch (SQLException e) {
+            log.warn("lastHeardBefore failed (companion={}, bondholder={}): {}",
+                companionDid, bondholderDid, e.getMessage());
+        }
+        return Optional.empty();
     }
 
     /**

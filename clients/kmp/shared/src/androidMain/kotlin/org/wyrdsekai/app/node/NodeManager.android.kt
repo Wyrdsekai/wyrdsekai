@@ -26,12 +26,7 @@ import org.wyrdsekai.app.engine.tier.ResourceSnapshot
 import org.wyrdsekai.app.engine.tier.ThermalState
 import org.wyrdsekai.app.engine.tier.TierManager
 import org.wyrdsekai.app.hermod.ConsentMint
-import org.wyrdsekai.app.hermod.HermodDoorman
-import org.wyrdsekai.app.hermod.HermodListener
-import org.wyrdsekai.app.inference.ChatMessage
-import org.wyrdsekai.app.inference.CompletionOptions
 import org.wyrdsekai.app.inference.InferenceClient
-import org.wyrdsekai.app.inference.LocalInferenceProvider
 import org.wyrdsekai.app.inference.LocalFirstInferenceClient
 import org.wyrdsekai.app.inference.LlamaServerManager
 import org.wyrdsekai.app.inference.ModelCatalog
@@ -44,7 +39,6 @@ import org.wyrdsekai.app.network.HouseholdTrustStore
 import org.wyrdsekai.app.network.InviteSecurity
 import org.wyrdsekai.app.network.SecurityNotice
 import org.wyrdsekai.app.network.SecurityNotices
-import org.wyrdsekai.app.network.homeBaseUrl
 import org.wyrdsekai.app.network.homeBusUrl
 import org.wyrdsekai.app.network.relayLegUrl
 import org.wyrdsekai.app.network.SoulClient
@@ -86,7 +80,6 @@ actual class NodeManager actual constructor(private val scope: CoroutineScope) {
     actual val modelStatusText: StateFlow<String?> = _modelStatusText.asStateFlow()
 
     private var llamaServerManager: LlamaServerManager? = null
-    private var hermodDoorman: HermodDoorman? = null
     private var homeBusLink: HomeBusLink? = null
     private var pairingWatch: Job? = null
 
@@ -154,8 +147,6 @@ actual class NodeManager actual constructor(private val scope: CoroutineScope) {
 
                 // Live device truth (battery/thermal/wifi) whenever the app
                 // context exists; the JVM fallback keeps headless runs alive.
-                // hermod's charging gate depends on this being REAL — the old
-                // stub said isCharging=true forever.
                 val probe = PlatformContext.app?.let { AndroidResourceProbe(it) }
                     ?: object : ResourceProbe {
                     override fun snapshot(): ResourceSnapshot {
@@ -230,53 +221,6 @@ actual class NodeManager actual constructor(private val scope: CoroutineScope) {
                 // Wait for PhoneNode to reach RUNNING
                 node.state.first { it == PhoneNode.State.RUNNING || it == PhoneNode.State.ERROR }
                 log("PhoneNode reached state: ${node.state.value}")
-
-                // hermod doorman: while consented + identified, keep ONE door
-                // open to the zone — LAN /ws/hermod when home answers, the
-                // relay tunnel otherwise — and roam between them as the phone
-                // moves. doors() is re-read every cycle, so an identity minted
-                // by the consent toggle arms the mesh without a restart.
-                run {
-                    val hermodLsm = llamaServerManager ?: return@run
-                    val store = org.wyrdsekai.app.state.TokenStore()
-                    val doorman = HermodDoorman(
-                        scope = scope,
-                        local = object : LocalInferenceProvider {
-                            override val state get() = hermodLsm.state
-                            override suspend fun completeLocal(
-                                messages: List<ChatMessage>,
-                                options: CompletionOptions,
-                            ) = hermodLsm.completeLocal(messages, options)
-                        },
-                        models = {
-                            if (hermodLsm.state.value == "running") listOf(LOCAL_MODEL_ID)
-                            else emptyList()
-                        },
-                        policy = {
-                            val snap = probe.snapshot()
-                            HermodListener.HermodPolicy(
-                                consented = store.loadHermodConsent(),
-                                charging = snap.isCharging,
-                                idle = true,
-                            )
-                        },
-                        doors = {
-                            HermodDoorman.Doors(
-                                deviceToken = store.loadPairingToken(),
-                                serverUrl = store.homeBaseUrl() ?: pairedServerUrl,
-                                tunnel = org.wyrdsekai.app.engine.transit.RelayTunnelHolder.get()
-                                    ?.let { bc ->
-                                        store.loadZoneId()?.let { z ->
-                                            HermodDoorman.TunnelDoor(bc, z, decodeZoneKey(store.loadZoneKey()))
-                                        }
-                                    },
-                            )
-                        },
-                    )
-                    hermodDoorman = doorman
-                    doorman.start()
-                    log("hermod doorman armed (consent-gated, LAN↔relay roaming)")
-                }
 
                 // Probe the configured server URL; if it's a wyrdsekai server,
                 // auto-register a phone account and log in via MCP so tell /
@@ -388,11 +332,7 @@ actual class NodeManager actual constructor(private val scope: CoroutineScope) {
                                 // standalone mini-zone. Pure-local modes 2/3 have no relay
                                 // leg, so they still download + load as before.
                                 val homeZoneTs = org.wyrdsekai.app.state.TokenStore()
-                                // hermod: a phone that CONSENTED to lend compute is
-                                // not a thin terminal — household errands run on ITS
-                                // model. Consent overrides the skip, home zone or not.
-                                val lendsCompute = homeZoneTs.loadHermodConsent()
-                                if (!lendsCompute && homeZoneTs.relayLegUrl() != null) {
+                                if (homeZoneTs.relayLegUrl() != null) {
                                     _modelStatus.value = "remote"
                                     _modelStatusText.value = "Using your home zone"
                                     log("Home zone configured — skipping local model (inference over the relay)")
@@ -547,8 +487,6 @@ actual class NodeManager actual constructor(private val scope: CoroutineScope) {
         pairingWatch = null
         homeBusLink?.stop()
         homeBusLink = null
-        hermodDoorman?.stop()
-        hermodDoorman = null
         _phoneNode?.stop()
         _phoneNode = null
         // Tear down the relay tunnel leg so the terminal falls back to offline.
@@ -561,7 +499,7 @@ actual class NodeManager actual constructor(private val scope: CoroutineScope) {
         /** Interval between background household discovery scans (60s). */
         private const val HOUSEHOLD_DISCOVERY_INTERVAL_MS = 60_000L
 
-        /** The model this node loads locally (also advertised to hermod). */
+        /** The model this node loads locally. */
         private const val LOCAL_MODEL_ID = "qwen3-0.6b-q4"
     }
 }

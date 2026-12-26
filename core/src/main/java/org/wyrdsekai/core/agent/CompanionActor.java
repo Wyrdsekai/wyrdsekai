@@ -3056,6 +3056,7 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
             this.vitalityPersistence.loadSleepPressure(profile.entityId()).ifPresent(p -> {
                 this.restoredSleepBacklog = p.backlog();
                 this.lastSleepCompletedAt = p.lastSleepAt().orElse(null);
+                HouseFacts.setAwokeAt(profile.entityId(), this.lastSleepCompletedAt);
                 if (p.backlog() > 0) {
                     log.info("Restored sleep pressure for '{}': backlog={} (last slept: {})",
                         profile.name(), p.backlog(),
@@ -5968,8 +5969,9 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
     //   2. maybeReconcileFragmentLanguages — self-healing for already-
     //      affected souls: re-render off-language EPISODIC fragments in the
     //      household language, replacing them in the live manifest. The
-    //      originals stay preserved in the immutable soul_manifests version
-    //      history — replacement is non-destructive at the record level.
+    //      originals stay preserved in soul_fragment_history (readable via
+    //      SqlSoulStore.loadHistorical / SoulFragmentStore.fragmentHistory) —
+    //      replacement is non-destructive at the record level.
     // This guards the automatic RENDERER only. A companion deliberately
     // writing in another language through her own actions is untouched.
 
@@ -7450,6 +7452,7 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
 
         Instant bondSince = null;
         int daysTalked = 0;
+        Instant lastHumanBefore = null;
         List<ConversationLane.Turn> thread;
         if (isBondholder && conversationTurnStore != null) {
             for (var b : activeBondholderBonds()) {
@@ -7460,6 +7463,22 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
             daysTalked = conversationTurnStore.distinctDays(myDid, bondholderDid, 3650);
             var rows = conversationTurnStore.pairTurnsSince(myDid, bondholderDid,
                 Instant.now().minus(CONVERSATION_LOOKBACK).toEpochMilli(), 400);
+            long trigMs = trig.timestamp() != null ? trig.timestamp().toEpochMilli() : System.currentTimeMillis();
+            for (int i = rows.size() - 1; i >= 0; i--) {
+                var r = rows.get(i);
+                if (!ConversationTurnStore.ROLE_HEARD.equals(r.role())) continue;
+                if (r.content() != null && r.content().equals(trig.text())
+                        && Math.abs(r.tsMs() - trigMs) < 5_000L) {
+                    continue;
+                }
+                lastHumanBefore = Instant.ofEpochMilli(r.tsMs());
+                break;
+            }
+            if (lastHumanBefore == null) {
+                lastHumanBefore = conversationTurnStore
+                    .lastHeardBefore(myDid, bondholderDid, trigMs - 1_000L)
+                    .orElse(null);
+            }
             thread = new ArrayList<>(ConversationLane.exchange(rows));
             // The line being answered is recorded as it is heard; it goes last, once.
             if (!thread.isEmpty() && thread.getLast().fromPerson()
@@ -7474,11 +7493,17 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
                 if (ev == trig || ev.text() == null) continue;
                 boolean theirs = ev.entityId() != null && ev.entityId().equals(trig.entityId());
                 boolean hers = profile.entityId().equals(ev.entityId());
-                if (theirs) thread.add(new ConversationLane.Turn(true, extractUserTellContent(ev.text())));
-                else if (hers && !thread.isEmpty() && thread.getLast().fromPerson()) {
+                if (theirs) {
+                    thread.add(new ConversationLane.Turn(true, extractUserTellContent(ev.text())));
+                    if (ev.timestamp() != null) lastHumanBefore = ev.timestamp();
+                } else if (hers && !thread.isEmpty() && thread.getLast().fromPerson()) {
                     thread.add(new ConversationLane.Turn(false, ev.text()));
                 }
             }
+        }
+        var convTimeCtx = TimeContext.build(lastHumanBefore, lastSleepCompletedAt);
+        if (!convTimeCtx.isEmpty()) {
+            situationalCtx = combineAdditionalContext(situationalCtx, convTimeCtx);
         }
 
         String resident = cachedManifest == null ? null : cachedManifest.residentIdentity();
@@ -8756,7 +8781,7 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
             // from the bond itself, was "bond 0, someone you have talked with" in the next
             // (household node, 2026-10-02). They still reach her through retrieval, corrected at the
             // writer. The fragments live in the fragment store, not the manifest JSON.
-            var formative = new ArrayList<String>();
+            var formative = new ArrayList<HouseFacts.Formative>();
             var fragments = new ArrayList<org.wyrdsekai.core.soul.SoulFragment>();
             if (jdbc != null && !jdbc.isBlank() && myDid != null) {
                 try {
@@ -8770,12 +8795,13 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
             }
             for (var f : fragments) {
                 if (f.text() == null || f.text().isBlank() || f.supersededAt() != null) continue;
-                if (f.formative()) formative.add(f.text());
+                if (f.formative()) formative.add(new HouseFacts.Formative(
+                    f.text(), f.lastConfirmed() != null ? f.lastConfirmed() : f.firstObserved()));
             }
             housematesKnown = List.copyOf(housemates);
             HouseFacts.setIdentity(profile.entityId(), cachedManifest == null ? null : cachedManifest.residentIdentity());
-            HouseFacts.set(profile.entityId(), HouseFacts.build(profile.name(), people, housemates,
-                "home-" + profile.entityId(), formative, ZoneId.systemDefault()));
+            HouseFacts.set(profile.entityId(), HouseFacts.buildDated(profile.name(), people, housemates,
+                "home-" + profile.entityId(), formative, ZoneId.systemDefault(), Instant.now()));
             org.wyrdsekai.core.room.ArchiveCommands.refreshKept(profile.entityId(), profile.name());
             refreshReadingLine();
             refreshWorkLine();
@@ -10923,7 +10949,9 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
             try {
                 var did = profile.did() != null ? profile.did() : profile.entityId();
                 var id = "wm-" + System.currentTimeMillis();
-                luceneStore.insertMemoryItem(id, did, "working_memory", timestamped,
+                // Index the entry WITHOUT the bare "HH:MM " prefix — the timestamp field
+                // carries the full epoch ms and retrieval formats its true age from that.
+                luceneStore.insertMemoryItem(id, did, "working_memory", entry,
                     null, System.currentTimeMillis(), roomId, origin);
                 return id;
             } catch (Exception e) {
@@ -11010,8 +11038,11 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
         // Timeout sized for Drive-9B producing JSON at ~20-40 tok/s. 4B tier
         // (cap:quick) would be faster when registered, but we must not starve
         // on 9B-only deployments.
+        var when = pendingTrigger != null && pendingTrigger.timestamp() != null
+            ? pendingTrigger.timestamp() : Instant.now();
         EntityExtractor.extract(
-                        inferenceRouter, scheduler, did, factText, Duration.ofSeconds(30))
+                        inferenceRouter, scheduler, did, factText, Duration.ofSeconds(30),
+                        when, ZoneId.systemDefault())
                 .whenComplete((result, failure) -> {
                     if (failure != null) {
                         log.info("EntityExtractor failed for memory {}: {}",
@@ -12328,6 +12359,8 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
                 sb.append("- Key fact to mention in your reply: ")
                   .append(structuredAnswer).append("\n");
             }
+            var now = Instant.now();
+            var zone = NowLine.zone();
             int limit = 0;
             for (var r : fused.values()) {
                 if (limit++ >= 8) break;
@@ -12335,7 +12368,11 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
                 // pin above — no need to repeat the same fact.
                 if (structuredSourceMemoryId != null
                         && structuredSourceMemoryId.equals(r.id())) continue;
-                sb.append("- ").append(r.content()).append("\n");
+                var text = MemoryAge.stripClockPrefix(r.content());
+                var age = MemoryAge.format(memoryTimestampMs(r), now, zone);
+                sb.append("- ").append(text);
+                if (!age.isEmpty()) sb.append(" ").append(age);
+                sb.append("\n");
             }
             return prependKnownFacts(knownFactsBlock, sb.toString());
         } catch (Exception e) {
@@ -12382,11 +12419,29 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
         sb.append("These are facts the user has told you before. If their next ")
           .append("message updates one of them (\"actually\", \"no longer\", ")
           .append("\"I left\"), acknowledge the change before any other action.\n");
+        var now = Instant.now();
+        var zone = NowLine.zone();
+        var today = now.atZone(zone).toLocalDate();
         for (var r : rows) {
-            sb.append("- ").append(describeEntityRow(
-                    r.entityType(), r.entityRole(), r.entityValue())).append("\n");
+            var val = r.entityValue();
+            if ("plan".equals(r.entityType()) && val != null
+                    && !val.contains("[past]") && MemoryAge.isPastDate(val, today)) {
+                val = val + " [past]";
+            }
+            var age = MemoryAge.format(r.timestamp(), now, zone);
+            sb.append("- ").append(describeEntityRow(r.entityType(), r.entityRole(), val));
+            if (!age.isEmpty()) sb.append(" ").append(age);
+            sb.append("\n");
         }
         return sb.toString();
+    }
+
+    private static long memoryTimestampMs(WyrdLuceneStore.SearchResult r) {
+        if (r == null || r.metadata() == null) return 0L;
+        var v = r.metadata().get("timestamp");
+        if (v instanceof Number n) return n.longValue();
+        try { return v == null ? 0L : Long.parseLong(v.toString()); }
+        catch (NumberFormatException e) { return 0L; }
     }
 
     /**
@@ -27822,6 +27877,7 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
         dayOrigins.clear();
         restoredSleepBacklog = 0;
         lastSleepCompletedAt = Instant.now();
+        HouseFacts.setAwokeAt(profile.entityId(), lastSleepCompletedAt);
         if (vitalityPersistence != null) {
             vitalityPersistence.saveSleepPressure(profile.entityId(), 0, lastSleepCompletedAt);
         }
@@ -32665,6 +32721,7 @@ public class CompanionActor extends AbstractBehavior<CompanionActor.Command> {
         // A reset companion has not slept. Left in place, the previous test's cycle made the
         // forced-sleep spacing guard decline every later test's ForceSleep for five minutes.
         lastSleepCompletedAt = null;
+        HouseFacts.setAwokeAt(profile.entityId(), null);
         // Restore energy so companion can function
         vitality = vitality.withEnergy(Math.max(vitality.energy(), 0.5));
         // Reset drives, skill costs and conditioning

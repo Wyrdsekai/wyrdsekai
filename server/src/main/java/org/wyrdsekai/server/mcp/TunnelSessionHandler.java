@@ -265,27 +265,20 @@ public final class TunnelSessionHandler {
         openFromPayload(session, downSubject, openPayload);
     }
 
-    /** What an open asks for (a door, a token, a guest), however it arrived: in the clear or sealed. */
+    static String retiredDoorError(String openPayload) {
+        if ("hermod".equals(extractField(openPayload, "door"))) {
+            return "{\"type\":\"error\",\"seq\":0,\"code\":\"door_retired\","
+                + "\"message\":\"The Hermod v2 phone door is retired. Use Hermod 0.4.0 instead.\"}";
+        }
+        return null;
+    }
+
+    /** What an open asks for (a token or a guest), however it arrived: in the clear or sealed. */
     private void openFromPayload(String session, String downSubject, String openPayload) {
-        // The tunnel is the universal door — and not only for presence.
-        // `door` selects WHICH loopback endpoint carries this session; the
-        // whitelist is deliberate (never a caller-supplied path). Absent or
-        // unknown door = the classic /ws session, byte-identical to before.
-        //   "hermod": the phone's mesh listener leg (/ws/hermod). Task plane,
-        //   device-token authed, no presence session created. A phone roaming
-        //   home↔away lands on the SAME PhoneDoorProxy either way — roaming
-        //   is a channel supersede, not a second identity.
-        var door = extractField(openPayload, "door");
-        if ("hermod".equals(door)) {
-            var deviceToken = extractField(openPayload, "deviceToken");
-            if (deviceToken == null || deviceToken.isBlank()) {
-                pending.remove(session);
-                publishDown(downSubject,
-                    "{\"type\":\"error\",\"seq\":0,\"code\":\"tunnel_auth\",\"message\":\"hermod door requires a device token\"}");
-                return;
-            }
-            openLoopback(session, downSubject, "/ws/hermod?device_token="
-                + URLEncoder.encode(deviceToken, StandardCharsets.UTF_8));
+        var retired = retiredDoorError(openPayload);
+        if (retired != null) {
+            pending.remove(session);
+            publishDown(downSubject, retired);
             return;
         }
         String token = extractField(openPayload, "token");

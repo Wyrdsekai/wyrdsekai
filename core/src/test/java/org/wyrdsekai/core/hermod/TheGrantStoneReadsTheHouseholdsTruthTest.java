@@ -1,94 +1,124 @@
 package org.wyrdsekai.core.hermod;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import org.wyrdsekai.hermod.GrantAuthority;
+import org.wyrdsekai.core.item.HomeOwnerItemProvider;
+import org.wyrdsekai.core.persistence.AuthService;
+import org.wyrdsekai.core.test.TestDb;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.security.KeyPairGenerator;
-import java.security.PrivateKey;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneOffset;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicReference;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The grant stone must tell the household the truth: verified grants
- * read active, time judges expiry, a foreign signature is named as
- * such, and revocation is a tombstone (history kept) — never a delete,
- * never a resurrection.
+ * The Ward Room grant stone reads this program's standing grants from Hermod
+ * 0.4.0's {@code /v1/house/can} and submits stop proposals via
+ * {@code /v1/house/propose} (steward-only, confirmed in Hermod). When Hermod
+ * is unreachable, the stone says so instead of pretending there are no grants.
  */
+@Tag("integration")
 class TheGrantStoneReadsTheHouseholdsTruthTest {
 
-    static final Instant NOW = Instant.parse("2026-08-14T12:00:00Z");
-    static final ObjectMapper JSON = new ObjectMapper().registerModule(new JavaTimeModule());
+    private static final String KEY = "hermod-stone-key";
 
-    @TempDir
-    Path dir;
-    PrivateKey key;
-    HermodGrantStore store;
+    private HttpServer server;
+    private String baseUrl;
+    private AuthService auth;
+    private String stewardId;
+    private String memberId;
+    private final AtomicReference<String> lastProposeBody = new AtomicReference<>("");
 
     @BeforeEach
     void setUp() throws Exception {
-        var kp = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
-        key = kp.getPrivate();
-        store = new HermodGrantStore(dir, kp.getPublic().getEncoded(),
-            Clock.fixed(NOW, ZoneOffset.UTC));
+        var jdbcUrl = TestDb.createInMemory();
+        auth = new AuthService(jdbcUrl);
+        stewardId = auth.register("steward", "password123", "Steward").orElseThrow().userId();
+        memberId = auth.register("member", "password123", "Member").orElseThrow().userId();
+
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        server.createContext("/v1/house/can", ex -> {
+            if (!("Bearer " + KEY).equals(ex.getRequestHeaders().getFirst("Authorization"))) {
+                var b = "{\"error\":\"unauthorized\"}".getBytes(StandardCharsets.UTF_8);
+                ex.sendResponseHeaders(401, b.length);
+                try (OutputStream os = ex.getResponseBody()) { os.write(b); }
+                return;
+            }
+            var body = """
+                {"lines":[
+                  {"id":"g-1","text":"use model qwen-35b on desk"},
+                  {"id":"g-2","text":"ask program librarian"}
+                ]}
+                """.getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().set("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, body.length);
+            try (OutputStream os = ex.getResponseBody()) { os.write(body); }
+        });
+        server.createContext("/v1/house/propose", ex -> {
+            lastProposeBody.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            var body = "{\"number\":14,\"text\":\"stop grant g-1\"}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().set("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, body.length);
+            try (OutputStream os = ex.getResponseBody()) { os.write(body); }
+        });
+        server.start();
     }
 
-    private void write(String name, String grantId, Instant expires, PrivateKey signer) throws Exception {
-        var grant = GrantAuthority.mint(grantId, "hh1", "photos", "llm.phone",
-            NOW.minusSeconds(3600), expires, "v1", signer);
-        Files.write(dir.resolve(name), JSON.writeValueAsBytes(grant));
+    @AfterEach
+    void tearDown() {
+        if (server != null) server.stop(0);
     }
 
-    @Test
-    void verifiedCurrentGrantsReadActive() throws Exception {
-        write("photos-llm.phone.json", "g-1", NOW.plusSeconds(3600), key);
-        var views = store.list();
-        assertEquals(1, views.size());
-        assertEquals("active", views.get(0).status());
-        assertEquals("g-1", views.get(0).grant().grantId());
-    }
-
-    @Test
-    void timeJudgesExpiryAndForeignSignaturesAreNamed() throws Exception {
-        write("photos-llm.phone.json", "g-old", NOW.minusSeconds(60), key);
-        var foreign = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
-        write("notes-llm.phone.json", "g-forged", NOW.plusSeconds(3600), foreign.getPrivate());
-        assertTrue(store.list().stream().anyMatch(v ->
-            "g-old".equals(v.grant().grantId()) && "expired".equals(v.status())));
-        assertTrue(store.list().stream().anyMatch(v ->
-            "g-forged".equals(v.grant().grantId()) && "invalid-signature".equals(v.status())));
-    }
-
-    @Test
-    void revocationTombstonesButNeverDeletes() throws Exception {
-        write("photos-llm.phone.json", "g-1", NOW.plusSeconds(3600), key);
-        var revoked = store.revoke("g-1");
-        assertNotNull(revoked);
-        assertTrue(store.list().isEmpty(), "tombstoned grants leave the listing");
-        assertTrue(Files.exists(dir.resolve("photos-llm.phone.json.revoked")),
-            "the household keeps its history");
-        assertNull(store.revoke("g-1"), "a tombstone cannot be revoked twice");
-    }
-
-    @Test
-    void revokeByDomainClassStemWorksToo() throws Exception {
-        write("photos-llm.phone.json", "g-1", NOW.plusSeconds(3600), key);
-        assertNotNull(store.revoke("photos-llm.phone"));
-        assertTrue(store.list().isEmpty());
+    private HomeOwnerItemProvider providerFor(String playerId, HermodClient client) {
+        var p = new HomeOwnerItemProvider("zone", "zone", playerId, null, null).withAuth(auth);
+        if (client != null) p.withHermodClient(client);
+        return p;
     }
 
     @Test
-    void nothingMatchedMeansNullNeverAnAccident() throws Exception {
-        write("photos-llm.phone.json", "g-1", NOW.plusSeconds(3600), key);
-        assertNull(store.revoke("g-does-not-exist"));
-        assertEquals(1, store.list().size(), "a miss must not touch the files");
+    void standingGrantsReadFromHermodProgramApi() {
+        var client = new HermodClient(baseUrl, KEY, "", Duration.ofSeconds(5), Duration.ofSeconds(15), Clock.systemUTC());
+        var grants = providerFor(memberId, client).hermodGrantsList();
+
+        assertThat(grants).hasSize(2);
+        assertThat(grants.get(0)).containsEntry("grantId", "g-1")
+            .containsEntry("text", "use model qwen-35b on desk")
+            .containsEntry("status", "active");
+        assertThat(grants.get(1)).containsEntry("grantId", "g-2");
+    }
+
+    @Test
+    void stewardProposesStopAndNonStewardIsRefused() {
+        var client = new HermodClient(baseUrl, KEY, "", Duration.ofSeconds(5), Duration.ofSeconds(15), Clock.systemUTC());
+
+        var denied = providerFor(memberId, client).hermodGrantRevoke("g-1");
+        assertThat(denied).containsEntry("ok", false);
+        assertThat(String.valueOf(denied.get("error"))).contains("steward");
+        assertThat(lastProposeBody.get()).isEmpty();
+
+        var proposed = providerFor(stewardId, client).hermodGrantRevoke("g-1");
+        assertThat(proposed).containsEntry("ok", true)
+            .containsEntry("grantId", "g-1")
+            .containsEntry("proposalNumber", 14);
+        assertThat(lastProposeBody.get()).contains("\"change\":\"stop\"").contains("\"id\":\"g-1\"");
+    }
+
+    @Test
+    void unreachableHermodReportsUnavailableHonestly() {
+        server.stop(0);
+        server = null;
+        var client = new HermodClient(baseUrl, KEY, "", Duration.ofSeconds(2), Duration.ofSeconds(15), Clock.systemUTC());
+        var grants = providerFor(stewardId, client).hermodGrantsList();
+
+        assertThat(grants).hasSize(1);
+        assertThat(grants.get(0)).containsEntry("status", "unavailable");
     }
 }

@@ -1460,7 +1460,7 @@
   "brain.move.night_no_trainer": "このノードには夜のトレーナーがありません（wyrd brain setup が入れます）。移す前に彼女の声を運ぶことができません。",
   "brain.move.forced": "--force: 門は通りませんでしたが、あなたが移動を求めました。記録に残ります。今週は朝の見張りが彼女を見守ります。",
   "brain.move.sheet_after": "あなたが読むために: 同じ問いに対する彼女の実際の返事と大きなモデルの返事を混ぜたもの（A/B）。何も掛かっていません。以前と今の彼女の声です。",
-  "usage.cmd.hermod": "  hermod       計算の運び手: grant <ドメイン> <デバイス種別> [--days N] / grants",
+  "usage.cmd.hermod": "  hermod       Hermod 0.4.0 ハウスモデルプール: setup / status / grants / models / proposals",
   "update.now.from_peer": "{1}（この家のノード）から {0} を取得します（その後リリース自身のチェックサムで検証）...",
   "update.now.peer_missed": "そのノードは持っていませんでした。リリースからダウンロードします。",
   "update.status.peer": "家: {0} は {1} を実行中。このノードはそこから取得できます（wyrd update now）",

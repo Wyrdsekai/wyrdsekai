@@ -23,11 +23,8 @@ import org.wyrdsekai.core.room.ZoneTopology;
 import org.wyrdsekai.common.util.Json;
 import org.wyrdsekai.core.config.WyrdConfig;
 import org.wyrdsekai.between.BetweenActor;
-import org.wyrdsekai.between.NodeIdentity;
 import org.wyrdsekai.between.federation.FederationService;
-import org.wyrdsekai.core.hermod.HermodGrantStore;
-
-import java.nio.file.Path;
+import org.wyrdsekai.core.hermod.HermodClient;
 import org.wyrdsekai.core.identity.PlayerPresence;
 import org.wyrdsekai.core.identity.AccountService;
 import org.wyrdsekai.core.identity.PlayerPresence;
@@ -179,6 +176,13 @@ public class WyrdWebSocket implements Consumer<WsConfig>, CommandRouter {
 
     public void setBackupOrchestrator(BackupOrchestrator backupOrchestrator) {
         this.backupOrchestrator = backupOrchestrator;
+    }
+
+    /** Optional Hermod 0.4.0 Program API client — backs the Ward Room grant stone. */
+    private volatile HermodClient hermodClient;
+
+    public void setHermodClient(HermodClient hermodClient) {
+        this.hermodClient = hermodClient;
     }
 
     private final ActorSystem<?> system;
@@ -1875,21 +1879,12 @@ public class WyrdWebSocket implements Consumer<WsConfig>, CommandRouter {
         // acting player's id as caller so steward-only checks apply.
         home.withAuth(authService)
             .withWards(wardService);
-        // hermod data-domain grants (Ward Room grant stone): flat files
-        // under <dataDir>/hermod-grants/, verified against this node's
-        // own authority key. Read open; revoke steward-gated in-provider.
-        // Failure to wire degrades to "not available here", never fatal.
-        try {
-            var hermodDataDir = Path.of(System.getenv().getOrDefault(
-                "WYRDSEKAI_DATA_DIR", System.getProperty("user.home") + "/.wyrdsekai"));
-            home.withHermodGrants(new HermodGrantStore(
-                hermodDataDir.resolve("hermod-grants"),
-                NodeIdentity.loadOrGenerate(hermodDataDir.resolve("node-identity.json"))
-                    .publicKeyBytes(),
-                Clock.systemUTC()));
-        } catch (Exception hermodGrantErr) {
-            log.warn("hermod grant store not wired ({}): grant stone reads empty",
-                hermodGrantErr.getMessage());
+        // Hermod 0.4.0 Program API (Ward Room grant stone): reads this
+        // program's active grants from /v1/house/can; revokes propose a
+        // stop via /v1/house/propose (steward-gated in-provider).
+        var hermod = hermodClient;
+        if (hermod != null) {
+            home.withHermodClient(hermod);
         }
         var parental = ParentalControlService.get();
         if (parental != null) home.withParental(parental);

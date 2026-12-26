@@ -5,6 +5,7 @@ import org.wyrdsekai.common.model.Entity;
 import org.wyrdsekai.common.model.RoomSnapshot;
 import org.wyrdsekai.core.config.WyrdConfig;
 import org.wyrdsekai.core.inference.InferenceClient.ChatMessage;
+import org.wyrdsekai.core.inference.NowLine;
 import org.wyrdsekai.core.oracle.OracleAgentContext;
 import org.wyrdsekai.core.oracle.OraclePredictionCache;
 import org.wyrdsekai.core.persistence.WorldDnaService;
@@ -13,6 +14,7 @@ import org.wyrdsekai.core.soul.SoulFragment;
 import org.wyrdsekai.core.soul.SoulManifest;
 
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -749,7 +751,8 @@ public final class PromptAssembler {
                     break;
                 }
             }
-            String timeCtx = TimeContext.build(lastHumanBefore, null);
+            Instant awokeSince = profile != null ? HouseFacts.awokeAtFor(profile.entityId()) : null;
+            String timeCtx = TimeContext.build(lastHumanBefore, awokeSince);
             int timeTokens = estimateTokens(timeCtx);
             if (!timeCtx.isEmpty() && timeTokens <= remainingBudget) {
                 messages.add(new ChatMessage("system", timeCtx));
@@ -1121,6 +1124,11 @@ public final class PromptAssembler {
      * Matches KMP FullPromptAssembler pattern.
      */
     static String buildFragmentContext(String residentIdentity, List<SoulFragment> fragments) {
+        return buildFragmentContext(residentIdentity, fragments, Instant.now(), NowLine.zone());
+    }
+
+    static String buildFragmentContext(String residentIdentity, List<SoulFragment> fragments,
+                                       Instant now, ZoneId zone) {
         var sb = new StringBuilder();
         sb.append("## Soul Memory\n");
         if (residentIdentity != null && !residentIdentity.isBlank()) {
@@ -1129,7 +1137,12 @@ public final class PromptAssembler {
         for (var f : fragments) {
             sb.append("[").append(f.category());
             if (f.formative()) sb.append(", formative");
-            sb.append("] ").append(f.text()).append("\n");
+            sb.append("] ").append(f.text());
+            var observed = f.lastConfirmed() != null ? f.lastConfirmed()
+                : (f.firstObserved() != null ? f.firstObserved() : f.validFrom());
+            var age = MemoryAge.format(observed, now, zone);
+            if (!age.isEmpty()) sb.append(" ").append(age);
+            sb.append("\n");
         }
         return sb.toString();
     }

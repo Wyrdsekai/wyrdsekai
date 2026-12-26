@@ -2,10 +2,15 @@ package org.wyrdsekai.core.memory;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.wyrdsekai.core.agent.MemoryAge;
+import org.wyrdsekai.core.inference.NowLine;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.util.ArrayList;
 
 /**
  * §Q3 — Forge-time consolidation of the entity index
@@ -79,23 +84,36 @@ public final class MemoryEntityForge {
      * @return row-count deltas for logging / metrics
      */
     public static ConsolidationResult consolidate(String jdbcUrl, String did) {
+        return consolidate(jdbcUrl, did, Clock.system(NowLine.zone()));
+    }
+
+    /**
+     * Run a full consolidation pass for one agent DID using {@code clock} for
+     * date-based demotion of past plans. Idempotent.
+     */
+    public static ConsolidationResult consolidate(String jdbcUrl, String did, Clock clock) {
         if (jdbcUrl == null || did == null)
             return new ConsolidationResult(0, 0, 0, 0, 0);
+        var effectiveClock = clock != null ? clock : Clock.system(NowLine.zone());
         int entityDedup = 0;
         int edgeDedup = 0;
         int dangling = 0;
         int staleEntities = 0;
         int staleEdges = 0;
+        int pastPlans = 0;
         try (var conn = DriverManager.getConnection(jdbcUrl)) {
             conn.setAutoCommit(false);
             try {
                 entityDedup = dedupEntities(conn, did);
                 edgeDedup = dedupEdges(conn, did);
+                // Mark dated plans whose calendar date has passed so old plans
+                // ("next weekend (2026-06-13)") are never presented as upcoming.
+                pastPlans = demotePastPlans(conn, did, LocalDate.now(effectiveClock));
                 // Stale-entity prune (opt-out with WYRDSEKAI_ENTITY_TTL_DAYS=0).
                 // Protects the newest row per (type, role) so we never lose
                 // the one remembered value, even if the fact is ancient.
                 if (STALE_TTL_MS > 0) {
-                    long cutoff = System.currentTimeMillis() - STALE_TTL_MS;
+                    long cutoff = effectiveClock.millis() - STALE_TTL_MS;
                     staleEntities = pruneStaleEntities(conn, did, cutoff);
                 }
                 // Dangling edge prune must follow stale entity prune so that
@@ -114,13 +132,48 @@ public final class MemoryEntityForge {
             return new ConsolidationResult(0, 0, 0, 0, 0);
         }
         int total = entityDedup + edgeDedup + dangling + staleEntities + staleEdges;
-        if (total > 0) {
+        if (total > 0 || pastPlans > 0) {
             log.info("MemoryEntityForge[{}] consolidated: -{} entity dupes, "
-                    + "-{} edge dupes, -{} dangling edges, -{} stale entities",
-                    did, entityDedup, edgeDedup, dangling, staleEntities);
+                    + "-{} edge dupes, -{} dangling edges, -{} stale entities, {} past plans demoted",
+                    did, entityDedup, edgeDedup, dangling, staleEntities, pastPlans);
         }
         return new ConsolidationResult(entityDedup, edgeDedup, dangling,
                 staleEntities, staleEdges);
+    }
+
+    /**
+     * Append {@code " [past]"} to any {@code plan} entity whose embedded ISO date
+     * is strictly before {@code today}. Non-destructive: the memory stays on record,
+     * marked past so it is never read back as an upcoming plan.
+     */
+    private static int demotePastPlans(Connection conn, String did, LocalDate today) throws SQLException {
+        var toDemote = new ArrayList<long[]>();
+        var values = new ArrayList<String>();
+        try (var ps = conn.prepareStatement(
+                "SELECT id, entity_value FROM memory_entities WHERE did = ? AND entity_type = 'plan'")) {
+            ps.setString(1, did);
+            try (var rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    long id = rs.getLong(1);
+                    var val = rs.getString(2);
+                    if (val == null || val.contains("[past]")) continue;
+                    if (MemoryAge.isPastDate(val, today)) {
+                        toDemote.add(new long[]{id});
+                        values.add(val + " [past]");
+                    }
+                }
+            }
+        }
+        if (toDemote.isEmpty()) return 0;
+        try (var upd = conn.prepareStatement("UPDATE memory_entities SET entity_value = ? WHERE id = ?")) {
+            for (int i = 0; i < toDemote.size(); i++) {
+                upd.setString(1, values.get(i));
+                upd.setLong(2, toDemote.get(i)[0]);
+                upd.addBatch();
+            }
+            upd.executeBatch();
+        }
+        return toDemote.size();
     }
 
     /**

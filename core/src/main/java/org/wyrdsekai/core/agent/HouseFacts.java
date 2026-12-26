@@ -3,6 +3,7 @@ package org.wyrdsekai.core.agent;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -23,6 +24,7 @@ public final class HouseFacts {
     private static final Map<String, String> BLOCKS = new ConcurrentHashMap<>();
     private static final Map<String, String> IDENTITIES = new ConcurrentHashMap<>();
     private static final Map<String, String> TURN_NOTES = new ConcurrentHashMap<>();
+    private static final Map<String, Instant> AWOKE_AT = new ConcurrentHashMap<>();
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMMM uuuu");
     static final int FORMATIVE_MAX = 6;
     static final int FORMATIVE_CHARS = 220;
@@ -32,12 +34,26 @@ public final class HouseFacts {
     /** One person she is bonded to, as the block names them. */
     public record Person(String name, boolean bondholder, Instant since) {}
 
+    /** One formative memory with the timestamp it was observed or last confirmed. */
+    public record Formative(String text, Instant observedAt) {}
+
     /**
      * The block, in the second person, from her record only. Blanks are left out; a companion with
      * no person yet gets the lines that are true for her.
      */
     public static String build(String name, List<Person> people, List<String> housemates, String home,
                                List<String> formative, ZoneId zone) {
+        List<Formative> undated = formative == null ? null
+            : formative.stream().map(t -> new Formative(t, null)).toList();
+        return buildDated(name, people, housemates, home, undated, zone, Instant.now());
+    }
+
+    /**
+     * Same as {@link #build}, putting a compact age/date beside each formative memory
+     * whose timestamp is known so older impressions stay grounded in time.
+     */
+    public static String buildDated(String name, List<Person> people, List<String> housemates, String home,
+                                    List<Formative> formative, ZoneId zone, Instant now) {
         var sb = new StringBuilder("THE FACTS OF YOUR HOUSE, from your own record:\n");
         sb.append("- You are ").append(name).append(".\n");
         if (people != null) {
@@ -56,14 +72,20 @@ public final class HouseFacts {
             sb.append("- Your own room is ").append(home).append(".\n");
         }
         if (formative != null && !formative.isEmpty()) {
-            sb.append("- What has stayed with you:\n");
-            int n = 0;
+            var lines = new ArrayList<String>();
             for (var f : formative) {
-                if (f == null || f.isBlank()) continue;
-                var t = f.strip().replace('\n', ' ');
+                if (f == null || f.text() == null || f.text().isBlank()) continue;
+                var t = f.text().strip().replace('\n', ' ');
                 if (t.length() > FORMATIVE_CHARS) t = t.substring(0, FORMATIVE_CHARS - 1) + "…";
-                sb.append("  · ").append(t).append('\n');
-                if (++n >= FORMATIVE_MAX) break;
+                var age = MemoryAge.format(f.observedAt(), now, zone);
+                lines.add(age.isEmpty() ? t : t + " " + age);
+                if (lines.size() >= FORMATIVE_MAX) break;
+            }
+            if (!lines.isEmpty()) {
+                sb.append("- What has stayed with you:\n");
+                for (var line : lines) {
+                    sb.append("  · ").append(line).append('\n');
+                }
             }
         }
         sb.append("When asked about any of this, answer from it. What is not here you do not remember; say so rather than guess.");
@@ -78,6 +100,16 @@ public final class HouseFacts {
 
     public static String identityFor(String entityId) {
         return entityId == null ? null : IDENTITIES.get(entityId);
+    }
+
+    /** Record when this companion last woke from sleep so prompts can tell how long she has been awake. */
+    public static void setAwokeAt(String entityId, Instant awokeAt) {
+        if (entityId == null) return;
+        if (awokeAt == null) AWOKE_AT.remove(entityId); else AWOKE_AT.put(entityId, awokeAt);
+    }
+
+    public static Instant awokeAtFor(String entityId) {
+        return entityId == null ? null : AWOKE_AT.get(entityId);
     }
 
     /**

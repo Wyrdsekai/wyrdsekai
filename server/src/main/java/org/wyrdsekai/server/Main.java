@@ -60,19 +60,15 @@ import org.wyrdsekai.core.home.ActionGrants;
 import org.wyrdsekai.core.mcp.McpGrantCheck;
 import org.wyrdsekai.core.mcp.McpKeyStore;
 import org.wyrdsekai.core.mcp.McpServerManager;
+import org.wyrdsekai.core.mcp.McpServiceConfig;
 import org.wyrdsekai.core.mcp.McpGrantAdmin;
 import org.wyrdsekai.core.inference.InferenceConfig;
 import org.wyrdsekai.core.inference.NowLine;
 import org.wyrdsekai.core.inference.InferenceRouter;
-import org.wyrdsekai.between.layer.NodeCapabilities;
-import org.wyrdsekai.server.hermod.HermodService;
-import org.wyrdsekai.server.hermod.NatsGossip;
-import org.wyrdsekai.server.hermod.NatsDoors;
-import org.wyrdsekai.server.hermod.PhoneDoorProxy;
-import org.wyrdsekai.server.hermod.HermodPhoneWs;
-import org.wyrdsekai.core.inference.HermodInferenceExecutor;
-import org.wyrdsekai.core.inference.InferenceClient;
-import org.wyrdsekai.core.inference.MeshDispatch;
+import org.wyrdsekai.core.hermod.HermodClient;
+import org.wyrdsekai.core.hermod.HermodHttpCarrier;
+import org.wyrdsekai.core.hermod.HermodMcpTransport;
+import org.wyrdsekai.core.hermod.HermodProgramDoor;
 import org.wyrdsekai.core.inference.CapabilityRegistry;
 import org.wyrdsekai.core.inference.InferenceClient;
 import org.wyrdsekai.core.inference.MeshDispatch;
@@ -419,7 +415,6 @@ import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.security.MessageDigest;
 import java.time.Clock;
-import org.wyrdsekai.hermod.TaskEnvelope;
 import org.wyrdsekai.core.household.QuietHours;
 
 /**
@@ -1996,6 +1991,9 @@ public class Main {
                         var h = ZoneDoors.hostOf(c.endpoint());
                         if (h != null) hosts.add(h);
                     });
+                } else if ("door:hermod".equals(doorId)) {
+                    var h = ZoneDoors.hostOf(WyrdConfig.get().hermodUrl());
+                    if (h != null) hosts.add(h);
                 } else if (doorId.startsWith("door:zone:") && doorsBetween != null) {
                     try {
                         var live = AskPattern.<BetweenActor.Command, FederationActor.ZoneLivenessResult>ask(
@@ -2100,8 +2098,11 @@ public class Main {
         mcpServerManager.setGateway(mcpGateway);
         mcpGateway.useConnections(mcpServerManager);
         mcpGateway.setHouseholdServices(() -> {
+            var services = new HashSet<String>();
             var librarian = WyrdConfig.get().libraryPatronService();
-            return librarian.isEmpty() ? Set.<String>of() : Set.of(librarian);
+            if (!librarian.isEmpty()) services.add(librarian);
+            if (mcpServerManager.isConnected("hermod")) services.add("hermod");
+            return services;
         });
 
         // W1: bridge room scripts' world.mcp() to this
@@ -2426,85 +2427,68 @@ public class Main {
         }
         // ── end W13 + W14 wiring block ───────────────────────────────────
 
-        // ── hermod (task #178): capability gossip for the two-way mesh.
-        // Advertisement only at this stage — placement/execution arrive with
-        // seat-config. Guarded: no NATS, no gossip; hermod stays inert.
-        // The phone proxy exists either way (its WS route registers below);
-        // unattached it just tells phones the mesh is inert.
-        var hermodPhoneProxy = new PhoneDoorProxy(Clock.systemUTC());
-        if (earlyNatsBridge != null && earlyNatsBridge.rawConnection() != null) {
-            try {
-                var hermodGossip = new NatsGossip(
-                    earlyNatsBridge.rawConnection(), WyrdConfig.get().zoneId());
-                var hermodCapClass = NodeCapabilities.hostHasGpu()
-                    ? "llm.local-gpu" : "llm.local-cpu";
-                // The hands seat is hermod's local executor: explicit task
-                // dispatch is exactly the work the mesh places. Seat unset →
-                // hands runs on the default inference endpoint.
-                var handsUrl = WyrdConfig.get().seatUrl("hands");
-                var handsModel = WyrdConfig.get().seatModel("hands");
-                var hermodModels = handsModel.isBlank()
-                    ? List.<String>of()
-                    : List.of(handsModel);
-                var handsThinking = !"nothink".equals(WyrdConfig.get().seatMode("hands"));
-                var hermodExecutor = new HermodInferenceExecutor(
-                    new InferenceClient(
-                        handsUrl, "", Duration.ofSeconds(120)),
-                    120, handsThinking);
-                var hermodIdentity = NodeIdentity.loadOrGenerate(
-                    Path.of(System.getenv().getOrDefault(
-                        "WYRDSEKAI_DATA_DIR", System.getProperty("user.home") + "/.wyrdsekai"))
-                        .resolve("node-identity.json"));
-                var hermodService = new HermodService(
-                    hermodGossip, WyrdConfig.get().zoneId(),
-                    hermodIdentity.nodeId(),
-                    hermodCapClass, hermodModels,
-                    hermodExecutor, Clock.systemUTC(),
-                    hermodIdentity.publicKeyBytes());
-                hermodService.residentDomains(WyrdConfig.get().hermodDataDomains());
-                hermodService.start();
-                // P3: doors — answer our own, knock on others' (one RPC per offer).
-                var hermodDoors = new NatsDoors(
-                    earlyNatsBridge.rawConnection(), WyrdConfig.get().zoneId());
-                hermodDoors.serve(hermodService.deviceId(), hermodService.ownDoor());
-                hermodService.remoteDoors(hermodDoors);
-                // Phones have no NATS: this zone gossips for them and serves
-                // their door subjects, forwarding knocks over /ws/hermod.
-                hermodPhoneProxy.attach(
-                    hermodGossip, hermodDoors::serve, WyrdConfig.get().zoneId());
-                // Bunshin turns ride the mesh: install the core-side carrier.
-                // Tries GPU-class devices first, then CPU-class; null when
-                // nobody takes it, and the caller falls back to the local
-                // router. taskType inference.chat.full = tools intact.
-                final var meshForDispatch = hermodService;
-                MeshDispatch.install(new MeshDispatch.Carrier() {
-                    @Override public String carryChat(String chatJson, long budget) {
-                        for (var cls : new String[]{"llm.local-gpu", "llm.local-cpu"}) {
-                            // Signed by this node: every door verifies the sender before anything else.
-                            var envelope = org.wyrdsekai.hermod.EnvelopeSigning.sign(new TaskEnvelope(
-                                UUID.randomUUID().toString(),
-                                WyrdConfig.get().zoneId(),
-                                meshForDispatch.deviceId(),
-                                HermodInferenceExecutor.TASK_TYPE_FULL,
-                                "none", cls,
-                                Map.of("chatRequestJson", chatJson),
-                                budget, Instant.now(),
-                                Instant.now().plusSeconds(180),
-                                Optional.empty(), new byte[0]), hermodIdentity::sign);
-                            var r = meshForDispatch.mesh().submit(envelope);
-                            if (r.ok()) return r.output();
-                        }
-                        return null;
-                    }
-                    // The router asks this before sending a companion's own-time turn across.
-                    @Override public boolean someoneElseCanTake() {
-                        return org.wyrdsekai.server.hermod.HouseholdBrains.someoneElseCanTake(
-                            meshForDispatch.table().snapshot(Instant.now()), meshForDispatch.deviceId());
-                    }
-                });
-            } catch (Exception hermodErr) {
-                log.warn("hermod gossip failed to start (mesh inert): {}", hermodErr.getMessage());
+        // ── Hermod 0.4.0 Program of the House (HTTP Program API + MCP) ──
+        // Wyrdsekai participates in a standalone Hermod house via Hermod's local
+        // Program API (http://127.0.0.1:4220/v1, Bearer hermod-...) and MCP.
+        // Without a Program key (and no explicit MCP command), Hermod stays inert
+        // and all turns remain on local inference.
+        HermodClient hermodClient = null;
+        try {
+            var hermodKey = HermodClient.resolveKey(
+                WyrdConfig.get(), slot -> TheSafe.local().readSlot(slot).orElse(null), SystemPaths.dataDir())
+                .orElse("");
+            if (!hermodKey.isBlank()) {
+                hermodClient = new HermodClient(
+                    WyrdConfig.get().hermodUrl(),
+                    hermodKey,
+                    WyrdConfig.get().hermodModel(),
+                    Duration.ofSeconds(120),
+                    Duration.ofSeconds(15),
+                    Clock.systemUTC());
+                MeshDispatch.install(new HermodHttpCarrier(hermodClient));
+                final var hermodProbeClient = hermodClient;
+                bodyWatch.source(() -> List.of(new BodyWatch.Beat(
+                    new LimbDescriptor("door:hermod", BodyKind.DOOR,
+                        "house pool", "hermod", hermodProbeClient.baseUrl(),
+                        watchEvery, FeltWeight.QUIET,
+                        "the house's Hermod pool is out of reach; errands run here instead",
+                        "first"),
+                    hermodProbeClient.probe(), hermodProbeClient.baseUrl())));
+                log.info("Hermod 0.4.0 Program client wired (url={}, model={})",
+                    hermodClient.baseUrl(),
+                    WyrdConfig.get().hermodModel().isBlank() ? "auto" : WyrdConfig.get().hermodModel());
             }
+            if (mcpRegistry.get("hermod").isEmpty()) {
+                var mcpCmd = WyrdConfig.get().hermodMcpCommand();
+                if (!mcpCmd.isBlank()) {
+                    var hermodSvc = new McpServiceConfig(
+                        "hermod", "Hermod", "stdio", mcpCmd, "local",
+                        null, null, true, null,
+                        List.of("HERMOD_HOME", "HERMOD_SOCKET", "XDG_RUNTIME_DIR"));
+                    mcpRegistry.register(hermodSvc);
+                    try {
+                        var tools = mcpServerManager.connect(hermodSvc);
+                        log.info("Hermod MCP stdio server connected ({} tools)", tools.size());
+                    } catch (Exception mcpErr) {
+                        log.warn("Hermod MCP stdio server failed to connect (skipping): {}",
+                            mcpErr.getMessage());
+                    }
+                } else if (hermodClient != null) {
+                    var hermodSvc = new McpServiceConfig(
+                        "hermod", "Hermod", "http", hermodClient.baseUrl(), "local",
+                        null, null, true);
+                    mcpRegistry.register(hermodSvc);
+                    try {
+                        var tools = mcpServerManager.connect(hermodSvc, new HermodMcpTransport(hermodClient));
+                        log.info("Hermod MCP HTTP bridge connected ({} tools)", tools.size());
+                    } catch (Exception mcpErr) {
+                        log.warn("Hermod MCP HTTP bridge failed to connect (skipping): {}",
+                            mcpErr.getMessage());
+                    }
+                }
+            }
+        } catch (Exception hermodErr) {
+            log.warn("Hermod 0.4.0 setup failed (house pool inert): {}", hermodErr.getMessage());
         }
 
         // Wire cross-node inference discovery: periodically sync ResourceRegistry → InferenceRouter.
@@ -3054,6 +3038,9 @@ public class Main {
         wsHandler.setStewardAuditLog(stewardAuditLog);
         if (backupOrchestrator != null) {
             wsHandler.setBackupOrchestrator(backupOrchestrator);
+        }
+        if (hermodClient != null) {
+            wsHandler.setHermodClient(hermodClient);
         }
         // Player-side pinboard/journal store — without it the pinboard item's
         // world.pinboard.* hits the interface defaults and every pin "takes"
@@ -4393,9 +4380,6 @@ public class Main {
             cfg.routes.ws("/ws", wsHandler);
             cfg.routes.ws("/ws/zone", zoneBridge);
             cfg.routes.ws("/voice", voiceWsHandler);
-            // Task plane, not presence: a paired phone's hermod listener
-            // channel. No session actor is created here by design.
-            cfg.routes.ws("/ws/hermod", new HermodPhoneWs(hermodPhoneProxy, pairingService));
 
             // Rate limiter
             if (limiter != null) {
@@ -5545,6 +5529,38 @@ public class Main {
             log.info("SSH adapter not configured (disabled): {}", e.getMessage());
         }
 
+        // Hermod 0.4.0 incoming Program door (POST /v1/house/serve → ZoneGuardian.DelegateToCompanion).
+        // Starts after companions and adapters are up so incoming house questions find live rooms.
+        HermodProgramDoor hermodProgramDoor = null;
+        if (hermodClient != null && WyrdConfig.get().hermodServe()) {
+            final var hermodDoorLocale = System.getenv().getOrDefault("WYRDSEKAI_LANG", "en");
+            @SuppressWarnings("unchecked")
+            final var hermodGuardian = (ActorSystem<ZoneGuardian.Command>) (ActorSystem<?>) system;
+            hermodProgramDoor = new HermodProgramDoor(hermodClient, q -> {
+                var target = HermodProgramDoor.parseTarget(q.text());
+                var message = target.message().isBlank() ? q.text() : target.message();
+                var history = (q.frame() != null && !q.frame().isBlank())
+                    ? List.of("[context] " + q.frame())
+                    : List.<String>of();
+                var fromDid = "hermod:" + (q.person().isBlank() ? "house" : q.person());
+                var future = AskPattern.<ZoneGuardian.Command, CompanionActor.BudDelegateResponse>ask(
+                    hermodGuardian,
+                    replyTo -> new ZoneGuardian.DelegateToCompanion(
+                        "hermod-" + q.id(),
+                        fromDid,
+                        target.companionName(),
+                        message,
+                        history,
+                        hermodDoorLocale,
+                        replyTo),
+                    Duration.ofSeconds(80),
+                    system.scheduler());
+                var resp = future.toCompletableFuture().get(85, TimeUnit.SECONDS);
+                return resp.text() != null ? resp.text() : "";
+            });
+            hermodProgramDoor.start();
+        }
+
         // Shutdown hook
         final var telnet = telnetAdapter;
         final var ssh = sshAdapter;
@@ -5552,6 +5568,7 @@ public class Main {
         final var backupOrch = backupOrchestrator;
         final var lucene = luceneStore;
         final var finalEventBusPlugins = eventBusPlugins;
+        final var finalHermodDoor = hermodProgramDoor;
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             log.info("Shutting down...");
             healthRoutes.setReady(false);
@@ -5575,6 +5592,7 @@ public class Main {
                 log.info("Backup scheduler stopped");
             }
             dormancyScheduler.shutdown();
+            if (finalHermodDoor != null) finalHermodDoor.stop();
             if (ssh != null) ssh.stop();
             if (telnet != null) telnet.stop();
             app.stop();

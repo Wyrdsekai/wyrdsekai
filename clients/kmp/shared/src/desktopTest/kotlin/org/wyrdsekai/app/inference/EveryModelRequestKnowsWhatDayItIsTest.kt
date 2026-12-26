@@ -31,8 +31,6 @@ class EveryModelRequestKnowsWhatDayItIsTest {
      */
     private val bypass = mapOf(
         "InferenceViewModel.kt" to "the model smoke test (NONE): not her",
-        "HermodEngine.kt" to "runs another node's request (NONE): stamped where it was made",
-        "NodeManager.android.kt" to "hands hermod's knock to the local model with the knock's own options",
     )
 
     private val direct = Regex("""\.completeLocal\(|"[^"\n]*/chat/completions""")
@@ -87,7 +85,6 @@ class EveryModelRequestKnowsWhatDayItIsTest {
             "commonMain/kotlin/org/wyrdsekai/app/engine/soul/IdentityEvolver.kt",
             "commonMain/kotlin/org/wyrdsekai/app/engine/soul/SoulAuthoring.kt",
             "commonMain/kotlin/org/wyrdsekai/app/viewmodel/InferenceViewModel.kt",
-            "commonMain/kotlin/org/wyrdsekai/app/hermod/HermodEngine.kt",
         )) {
             assertEquals(1, count(read(path), "now = NowLine.NONE"), path)
         }

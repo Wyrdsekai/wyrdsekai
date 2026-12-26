@@ -69,8 +69,8 @@ class CompanionActorSubstratePersistWiringTest {
         var src = read(COMPANION_SRC);
         int ctorStart = src.indexOf("private CompanionActor(");
         assertThat(ctorStart).isGreaterThan(0);
-        // First ~5000 chars of the constructor body
-        var ctorBody = src.substring(ctorStart, Math.min(src.length(), ctorStart + 8000));
+        int ctorEnd = src.indexOf("\n    }\n", ctorStart);
+        var ctorBody = src.substring(ctorStart, ctorEnd > 0 ? ctorEnd : src.length());
         assertThat(ctorBody)
             .as("constructor must restore per-companion ProtectionFlagTracker")
             .contains("protectionFlags.restore(");

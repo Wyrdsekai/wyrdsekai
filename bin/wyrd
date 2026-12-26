@@ -951,7 +951,8 @@ _brain_trainer_venv() {   # <venv> [kind] [gfx]
         safetensors gguf sentencepiece ${_bnb[@]+"${_bnb[@]}"} \
         || { err "$(_t brain.setup.trainer_venv_failed)"; return 1; }
     # The linear-attention kernels: faster where they build, the model's own path where they don't.
-    "$bvenv/bin/pip" install -q "flash-linear-attention==0.5.2" "fla-core==0.5.2" 2>/dev/null \
+    # 0.6.1 imports cleanly under Triton 3.9.0 on AMD's ROCm 10.2 wheels (0.5.2 raised ValueError).
+    "$bvenv/bin/pip" install -q "flash-linear-attention==0.6.1" "fla-core==0.6.1" 2>/dev/null \
         || log "$(_t brain.setup.trainer_fla_skipped)"
     _venv_made_again "$bvenv"
 }
@@ -3538,6 +3539,18 @@ ENVEOF
         fi
     fi
 
+    # Hint when a local Hermod 0.4.0 house daemon is already listening on :4220
+    # and Wyrdsekai is not yet registered as a Program of the House.
+    local _HERMOD_URL="" _HERMOD_KEY=""
+    _hermod_resolve
+    if [[ -z "$_HERMOD_KEY" ]]; then
+        local _h_code
+        _h_code=$(curl -sS --max-time 1 -o /dev/null -w '%{http_code}' "${_HERMOD_URL}/v1/models" 2>/dev/null || true)
+        if [[ "$_h_code" == "200" || "$_h_code" == "401" ]]; then
+            info "Hermod detected at ${_HERMOD_URL} — run 'wyrd hermod setup' to join this house as a Program."
+        fi
+    fi
+
     # Setup used to end here with a printed "wyrd start" suggestion most
     # stewards have to be told about — ask instead, with the usual timed
     # default. Default Y: the natural next act after setup IS starting.
@@ -5816,6 +5829,9 @@ PY
     # `if ! …`: a check that warns returns 1, and a bare call under set -e ended the doctor there
     # (the Mac's doctor stopped after one set-aside room script, with no summary, 2026-10-19).
     if ! _doctor_room_scripts; then _wbump; fi
+
+    # ── Hermod 0.4.0 Program API (opt-in) ──
+    if ! _doctor_hermod; then _wbump; fi
 
     # ── Summary + exit code ──
     echo ""
@@ -14625,49 +14641,319 @@ if not cold and n: print("%d more in cold storage (where a thing goes after %s d
 ' "$kind"
 }
 
-# wyrd hermod: the household's compute carrier. `grant <domain> <device-class> [--days N]` lets tasks
-# from that class of device into that data domain, signed by this node's key; `grants` lists them.
-# The grant stone in the Ward Room pointed at `wyrd hermod-grant`, which did not exist (2026-10-03).
-do_hermod() {
-    local sub="${1:-help}"
-    # The node's own jars, data dir and zone, so the grant is signed by the node's key and lands
-    # where the node reads grants from.
-    local lib_dir
-    for d in "$REAL_BIN/../lib/server" "$REAL_BIN/../lib" "$PROJECT_ROOT/server/build/install/server/lib"; do
-        [[ -d "$d" ]] && ls "$d"/server-*.jar >/dev/null 2>&1 && { lib_dir="$d"; break; }
-    done
+# Resolve Hermod 0.4.0 Program API URL and Bearer key (never prints the key).
+# Sets _HERMOD_URL and _HERMOD_KEY in the caller's scope.
+_hermod_resolve() {
     local data_dir="${WYRDSEKAI_DATA_DIR:-$DATA_DIR}"
-    if [[ -f "$ENV_FILE" ]]; then set -a; source "$ENV_FILE"; set +a; fi
-    find_java >/dev/null 2>&1 || true
-    case "$sub" in
-        grant)
-            local domain="${2:-}" cls="${3:-}" days=30 prev=""
-            for a in "${@:4}"; do [[ "$prev" == "--days" ]] && days="$a"; [[ "$a" == --days=* ]] && days="${a#--days=}"; prev="$a"; done
-            [[ -n "$domain" && -n "$cls" && "$days" =~ ^[0-9]+$ ]] || { err "Usage: wyrd hermod grant <domain> <device-class> [--days N]"; return 2; }
-            [[ -z "${lib_dir:-}" ]] && { err "No Wyrdsekai install found to mint with."; return 1; }
-            WYRDSEKAI_DATA_DIR="$data_dir" WYRDSEKAI_ZONE_ID="${WYRDSEKAI_ZONE_ID:-home}" \
-                "${JAVA_CMD:-java}" -cp "$lib_dir/*" org.wyrdsekai.server.hermod.GrantMintMain "$domain" "$cls" "$days"
+    _HERMOD_URL="${WYRDSEKAI_HERMOD_URL:-http://127.0.0.1:4220}"
+    _HERMOD_URL="${_HERMOD_URL%/}"
+    _HERMOD_URL="${_HERMOD_URL%/v1}"
+    _HERMOD_KEY="${WYRDSEKAI_HERMOD_KEY:-}"
+    if [[ -z "$_HERMOD_KEY" ]]; then
+        local kf="${WYRDSEKAI_HERMOD_KEY_FILE:-$data_dir/hermod.key}"
+        if [[ -f "$kf" && -r "$kf" ]]; then
+            _HERMOD_KEY=$(python3 -c '
+import re, sys
+raw = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"\b(hermod-[A-Za-z0-9_-]+)\b", raw)
+print(m.group(1) if m else raw.strip().splitlines()[0].strip() if raw.strip() else "")
+' "$kf" 2>/dev/null || awk 'NF { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); print; exit }' "$kf" 2>/dev/null || true)
+        fi
+    fi
+}
+
+_doctor_hermod() {
+    local _HERMOD_URL="" _HERMOD_KEY=""
+    _hermod_resolve
+    [[ -z "$_HERMOD_KEY" ]] && return 0
+    local probe
+    probe=$(printf '%s' "$_HERMOD_KEY" | python3 -c '
+import json, sys, urllib.request, urllib.error
+url = sys.argv[1].rstrip("/") + "/v1/models"
+key = sys.stdin.read().strip()
+req = urllib.request.Request(url, headers={"Authorization": "Bearer " + key, "Accept": "application/json"})
+try:
+    with urllib.request.urlopen(req, timeout=3) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        models = data.get("data") or []
+        print("OK %d" % len(models))
+except urllib.error.HTTPError as e:
+    print("HTTP %d" % e.code)
+except Exception as e:
+    print("DOWN %s" % e.__class__.__name__)
+' "$_HERMOD_URL" 2>/dev/null || true)
+    case "$probe" in
+        OK*)
+            log "hermod: reachable at $_HERMOD_URL (${probe#OK } model(s) advertised)"
+            return 0
             ;;
-        grants|list)
-            local dir="$data_dir/hermod-grants"
-            if [[ ! -d "$dir" ]] || ! ls "$dir"/*.json >/dev/null 2>&1; then echo "No hermod grants on this node. Mint one with: wyrd hermod grant <domain> <device-class> [--days N]"; return 0; fi
-            python3 - "$dir" <<'PY2'
-import json,sys,glob,os,datetime
-print("%-16s %-18s %-22s %s" % ("DOMAIN","DEVICE CLASS","EXPIRES","FILE"))
-for f in sorted(glob.glob(os.path.join(sys.argv[1], "*.json"))):
-    try: g=json.load(open(f))
-    except Exception as e: print("  (unreadable: %s)" % f); continue
-    exp=g.get("expiresAt"); exp=exp if isinstance(exp,str) else str(exp)
-    print("%-16s %-18s %-22s %s" % (g.get("dataDomain",""), g.get("grantedToDeviceClass",""), exp[:19], os.path.basename(f)))
-PY2
+        HTTP*)
+            warn "hermod: $_HERMOD_URL answered HTTP ${probe#HTTP } — check your Program key (hermod program key wyrdsekai)"
+            return 1
             ;;
         *)
-            echo "Usage: wyrd hermod grant <domain> <device-class> [--days N] | grants"
-            echo "  grant   let tasks from a class of device into a data domain, for N days (default 30); signed by this node"
-            echo "  grants  the grants this node has minted"
-            [[ "$sub" == "help" || "$sub" == "-h" || "$sub" == "--help" ]] || return 2
+            warn "hermod: unreachable at $_HERMOD_URL — house-pool errands stay on local inference"
+            return 1
             ;;
     esac
+}
+
+# wyrd hermod: Program of the House client for Hermod 0.4.0's local Program API
+# (http://127.0.0.1:4220/v1, Bearer hermod-...). Read-only inspection here;
+# grants are issued and confirmed in Hermod itself (`hermod allow ...`, `hermod proposals`).
+do_hermod() {
+    local sub="${1:-help}"
+    case "$sub" in
+        help|-h|--help)
+            echo "Usage: wyrd hermod <setup|status|grants|models|proposals>"
+            echo "  setup      register Wyrdsekai as a Hermod Program and save its key (--name, --url, --house)"
+            echo "  status     show Program identity, reachability, and Hermod house status"
+            echo "  grants     list what this house currently allows Wyrdsekai to do (/v1/house/can)"
+            echo "  models     list models advertised by the Hermod house pool (/v1/models)"
+            echo "  proposals  list Wyrdsekai's open Hermod proposals (/v1/house/proposed)"
+            echo ""
+            echo "Configure a Program key via The Safe (hermod.program.key), WYRDSEKAI_HERMOD_KEY,"
+            echo "WYRDSEKAI_HERMOD_KEY_FILE, or <data_dir>/hermod.key."
+            return 0
+            ;;
+        setup)
+            shift || true
+            local h_name="wyrdsekai"
+            local h_url="${WYRDSEKAI_HERMOD_URL:-http://127.0.0.1:4220}"
+            local h_house=false
+            local h_from_house_account=false
+            local h_account=""
+            local h_rotate=false
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --name)   h_name="${2:-}"; shift 2 || { err "Usage: wyrd hermod setup [--name wyrdsekai] [--url http://127.0.0.1:4220] [--house [--account <user>]] [--from-house-account] [--rotate]"; return 2; } ;;
+                    --name=*) h_name="${1#--name=}"; shift ;;
+                    --url)    h_url="${2:-}"; shift 2 || { err "Usage: wyrd hermod setup [--name wyrdsekai] [--url http://127.0.0.1:4220] [--house [--account <user>]] [--from-house-account] [--rotate]"; return 2; } ;;
+                    --url=*)  h_url="${1#--url=}"; shift ;;
+                    --house)  h_house=true; shift ;;
+                    --account)   h_account="${2:-}"; shift 2 || { err "Missing value for --account"; return 2; } ;;
+                    --account=*) h_account="${1#--account=}"; shift ;;
+                    --from-house-account) h_from_house_account=true; shift ;;
+                    --person) h_house=false; shift ;;
+                    --rotate) h_rotate=true; shift ;;
+                    -h|--help)
+                        echo "Usage: wyrd hermod setup [--name wyrdsekai] [--url http://127.0.0.1:4220] [--house [--account <user>]] [--from-house-account] [--rotate]"
+                        echo "  Default: registers a personal Hermod Program ('hermod program add <name>') and mints"
+                        echo "           its key ('hermod program key <name>') into <data_dir>/hermod.key (mode 0600)."
+                        echo "  --house  registers a Program of the House ('hermod program add <name> --house');"
+                        echo "           then run 'wyrd hermod setup --from-house-account' as that service account"
+                        echo "           to mint its key via 'hermod program key'."
+                        echo "  --rotate mint a fresh key even if <data_dir>/hermod.key already exists."
+                        return 0
+                        ;;
+                    *) err "Unknown option: $1"; return 2 ;;
+                esac
+            done
+            if [[ -z "$h_name" ]]; then
+                err "Program name cannot be empty."
+                return 2
+            fi
+            if ! command -v hermod >/dev/null 2>&1; then
+                err "The 'hermod' CLI was not found on PATH."
+                echo "Install Hermod 0.4.0 first (https://github.com/Wyrdsekai/hermod), then re-run 'wyrd hermod setup'."
+                return 1
+            fi
+            local data_dir="${WYRDSEKAI_DATA_DIR:-$DATA_DIR}"
+            mkdir -p "$data_dir"
+            local key_file="${WYRDSEKAI_HERMOD_KEY_FILE:-$data_dir/hermod.key}"
+            if [[ "$h_house" == true && "$h_from_house_account" == false ]]; then
+                log "Registering '$h_name' as a Program of the House (--house)..."
+                if [[ -n "$h_account" ]]; then
+                    hermod program add "$h_name" --house --account "$h_account" || return 1
+                else
+                    hermod program add "$h_name" --house || return 1
+                fi
+                local svc_acct="${h_account:-$h_name}"
+                echo ""
+                echo "Next steps:"
+                echo "  1. As the '$svc_acct' service account, mint and save the key:"
+                echo "       wyrd hermod setup --from-house-account"
+                echo "  2. Grant access in Hermod:"
+                echo "       hermod allow $h_name models"
+                echo "       hermod allow everyone program:$h_name"
+                echo "  3. Restart Wyrdsekai: wyrd restart"
+                return 0
+            fi
+            local key=""
+            if [[ -s "$key_file" && "$h_rotate" == false ]]; then
+                key=$(python3 -c '
+import re, sys
+raw = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"\b(hermod-[A-Za-z0-9_-]+)\b", raw)
+print(m.group(1) if m else raw.strip().splitlines()[0].strip() if raw.strip() else "")
+' "$key_file" 2>/dev/null || true)
+                log "Using existing Hermod key in $key_file (pass --rotate to mint a new one)."
+            else
+                local raw_out=""
+                if [[ "$h_from_house_account" == true ]]; then
+                    log "Minting Program-of-the-House key from this account ('hermod program key')..."
+                    raw_out=$(hermod program key) || return 1
+                else
+                    if ! hermod can "$h_name" >/dev/null 2>&1; then
+                        log "Registering personal Hermod Program '$h_name'..."
+                        hermod program add "$h_name" || return 1
+                    fi
+                    log "Minting key via 'hermod program key $h_name' (prompts for your Hermod PIN)..."
+                    raw_out=$(hermod program key "$h_name") || return 1
+                fi
+                key=$(printf '%s' "$raw_out" | python3 -c '
+import re, sys
+raw = sys.stdin.read()
+m = re.search(r"\b(hermod-[A-Za-z0-9_-]+)\b", raw)
+print(m.group(1) if m else "")
+' 2>/dev/null || true)
+                if [[ -z "$key" ]]; then
+                    err "Could not parse a 'hermod-...' key from 'hermod program key' output."
+                    return 1
+                fi
+                (umask 077 && printf '%s\n' "$key" > "$key_file")
+                chmod 600 "$key_file" 2>/dev/null || true
+                log "Saved Hermod Program key to $key_file (mode 0600)."
+            fi
+            if [[ "${h_url%/}" != "http://127.0.0.1:4220" ]]; then
+                info "Set WYRDSEKAI_HERMOD_URL=${h_url%/} in your environment or wyrdsekai.conf."
+            fi
+            local probe
+            probe=$(printf '%s' "$key" | python3 -c '
+import json, sys, urllib.request, urllib.error
+url = sys.argv[1].rstrip("/") + "/v1/models"
+key = sys.stdin.read().strip()
+req = urllib.request.Request(url, headers={"Authorization": "Bearer " + key, "Accept": "application/json"})
+try:
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        models = [m.get("id", "") for m in (data.get("data") or []) if m.get("id")]
+        print("OK %d %s" % (len(models), ", ".join(models)))
+except urllib.error.HTTPError as e:
+    print("HTTP %d" % e.code)
+except Exception as e:
+    print("DOWN %s" % e.__class__.__name__)
+' "${h_url%/}" 2>/dev/null || true)
+            case "$probe" in
+                OK*)
+                    local rest="${probe#OK }"
+                    local count="${rest%% *}"
+                    if [[ "$count" == "0" ]]; then
+                        log "Hermod is reachable at ${h_url%/} (0 models granted yet)."
+                        echo "Next steps:"
+                        echo "  hermod allow $h_name models     # allow Wyrdsekai to use house models"
+                        echo "  wyrd restart                    # load the key in the running server"
+                    else
+                        log "Hermod is reachable at ${h_url%/} ($count model(s): ${rest#* })."
+                        echo "Next: run 'wyrd restart' so the running server picks up $key_file."
+                    fi
+                    ;;
+                HTTP*)
+                    warn "Hermod at ${h_url%/} answered HTTP ${probe#HTTP } — verify the daemon and program key."
+                    ;;
+                *)
+                    warn "Hermod was not reachable at ${h_url%/} — start Hermod ('hermod serve') then run 'wyrd hermod status'."
+                    ;;
+            esac
+            return 0
+            ;;
+        status|grants|list|models|proposals) ;;
+        *)
+            echo "Usage: wyrd hermod <setup|status|grants|models|proposals>"
+            return 2
+            ;;
+    esac
+
+    local data_dir="${WYRDSEKAI_DATA_DIR:-$DATA_DIR}"
+    local _HERMOD_URL="" _HERMOD_KEY=""
+    _hermod_resolve
+    if [[ -z "$_HERMOD_KEY" ]]; then
+        err "No Hermod Program key found (checked WYRDSEKAI_HERMOD_KEY, WYRDSEKAI_HERMOD_KEY_FILE, and $data_dir/hermod.key)."
+        echo "If you stored the key in The Safe under 'hermod.program.key', the running server uses it directly."
+        echo "To register Wyrdsekai as a Program of a Hermod 0.4.0 house:"
+        echo "  wyrd hermod setup                       # personal program (prompts for Hermod PIN)"
+        echo "  wyrd hermod setup --house --account wyrdsekai  # dedicated house-program account"
+        return 1
+    fi
+
+    printf '%s' "$_HERMOD_KEY" | python3 -c '
+import json, sys, urllib.request, urllib.error
+
+base = sys.argv[1].rstrip("/")
+sub = sys.argv[2]
+key = sys.stdin.read().strip()
+
+def call(method, path, body=None):
+    headers = {"Authorization": "Bearer " + key, "Accept": "application/json"}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        try:
+            err_obj = json.loads(raw)
+            msg = err_obj.get("message") or (err_obj.get("error") or {}).get("message") or raw
+        except Exception:
+            msg = raw
+        print(f"Hermod refused ({e.code}): {msg.strip()}", file=sys.stderr)
+        sys.exit(1)
+    except Exception as e:
+        print(f"Cannot reach Hermod at {base}: {e}", file=sys.stderr)
+        sys.exit(1)
+
+if sub == "models":
+    _, d = call("GET", "/v1/models")
+    models = [m.get("id", "") for m in (d.get("data") or []) if m.get("id")]
+    if not models:
+        print("No models currently advertised by the Hermod house.")
+    else:
+        for m in models:
+            print(m)
+elif sub in ("grants", "list"):
+    _, d = call("POST", "/v1/house/can", {})
+    lines = d.get("lines") or []
+    if not lines:
+        print("nothing yet")
+    else:
+        for g in lines:
+            print("%s  %s" % (g.get("id", ""), g.get("text", "")))
+elif sub == "proposals":
+    _, d = call("POST", "/v1/house/proposed", {})
+    items = d.get("proposed") or []
+    if not items:
+        print("you proposed nothing in the last week")
+    else:
+        for p in items:
+            print("%s  %s  %s" % (p.get("number", "?"), p.get("change", ""), p.get("became", "")))
+elif sub == "status":
+    _, me = call("POST", "/v1/house/me", {})
+    _, models_d = call("GET", "/v1/models")
+    _, st = call("POST", "/v1/house/status", {})
+    models = [m.get("id", "") for m in (models_d.get("data") or []) if m.get("id")]
+    print("Hermod URL : %s" % base)
+    print("Program    : %s (house: %s)" % (me.get("person") or "(unknown)", me.get("house") or "(none)"))
+    print("Models (%d) : %s" % (len(models), ", ".join(models) if models else "none"))
+    machines = st.get("machines") or []
+    if machines:
+        print("")
+        for m in machines:
+            name = (m.get("name") or "") + (" (here)" if m.get("here") else "")
+            if not m.get("there"):
+                heard = m.get("heard")
+                print("%-24s  away%s" % (name, (", last heard " + heard) if heard else ""))
+            else:
+                offers = m.get("offers") or []
+                if not offers:
+                    print("%-24s  here" % name)
+                for i, o in enumerate(offers):
+                    print("%-24s  %-28s  %s" % (name if i == 0 else "", o.get("what", ""), o.get("state", "")))
+' "$_HERMOD_URL" "$sub"
 }
 
 do_rooms() {

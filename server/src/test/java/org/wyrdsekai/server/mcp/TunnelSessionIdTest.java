@@ -4,6 +4,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -55,5 +57,15 @@ class TunnelSessionIdTest {
     void sessionCapIsBounded() {
         assertTrue(TunnelSessionHandler.MAX_LIVE_SESSIONS > 0
             && TunnelSessionHandler.MAX_LIVE_SESSIONS <= 1024);
+    }
+
+    @Test
+    @DisplayName("retired hermod v2 phone door gets an explicit door_retired refusal")
+    void retiredHermodDoorIsRefusedExplicitly() {
+        var err = TunnelSessionHandler.retiredDoorError("{\"door\":\"hermod\",\"deviceToken\":\"wyrd_dev_1\"}");
+        assertNotNull(err);
+        assertTrue(err.contains("\"door_retired\""), err);
+        assertNull(TunnelSessionHandler.retiredDoorError("{\"token\":\"sess-123\"}"));
+        assertNull(TunnelSessionHandler.retiredDoorError("{}"));
     }
 }

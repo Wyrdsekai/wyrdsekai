@@ -36,8 +36,9 @@ Requires Java 25 (LTS). Gradle wrapper included (`./gradlew`).
 - Integration tests tagged `@Tag("integration")` — use in-memory SQLite via `TestDb.createInMemory()`
 - Pekko actor tests use `EventSourcedBehaviorTestKit` (in-memory persistence)
 - E2E tests in `:e2e-test` module, 6 tiers (`integration` / `smoke` / `e2e` / `between` / `relay` / `household`)
-- **Capability-probe suites** (Ember, MemoryE2E, SoulSubstrate) use per-test companion reset via `CompanionActor.ResetState` from `TestServerBootstrap.respawnCompanion()`. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
-- Test suite is ~9000 tests. `./gradlew test` should pass cleanly before submitting changes.
+- Tests that need more than a bare checkout carry a `needs-*` tag (`needs-classifier`, `needs-nats`, `needs-inference`, `needs-gpu`, `needs-network`, `needs-goose`, `needs-datadir`). `./gradlew test` leaves them out. `./gradlew integrationTest` runs all of them, and each tag has a lane of its own (`./gradlew testNats`, `./gradlew testClassifier`, and so on). Both tag families are described in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+- **Capability-probe suites** (Ember, MemoryE2E, SoulSubstrate) use per-test companion reset via `CompanionActor.ResetState` from `TestServerBootstrap.respawnCompanion()`.
+- The suite is about 17,000 tests. `./gradlew test` should pass cleanly before submitting changes.
 
 ## Module structure
 
@@ -49,12 +50,21 @@ wyrdsekai/
 ├── between/       Inter-node networking (NATS, Ed25519, mDNS, federation, mesh updates)
 ├── server/        HTTP (Javalin) + WebSocket + Telnet + SSH server, Main entry point
 ├── cli/           wyrd CLI client (JLine 3, WebSocket)
+├── rendezvous/    Standalone directory process for households that cannot publish their own zone endpoint
 ├── clients/kmp/   Kotlin Multiplatform — Android + Desktop
 ├── clients/rn/    React Native — iOS
+├── clients/parity/          parity.json, the contract both phone clients are tested against
+├── clients/daemon-common/   What the inference daemons share (NATS client)
+├── clients/daemon-desktop/  Desktop inference daemon (inference process + NATS + gossip, optional tray icon)
+├── clients/daemon/          Android inference daemon — a separate Gradle project, not in the root build
 └── e2e-test/      6-tier test suite
 ```
 
-Dependency flow: `common` ← `scripting` ← `core` ← `server` / `cli`. `between` depends on `common` only. Clients are independent.
+Dependency flow: `common` ← `scripting` ← `core` ← `between` ← `server`. `cli` and `rendezvous` depend on `common` and `core`. `daemon-desktop` depends on `daemon-common` only. The phone clients are independent of the root build.
+
+## The client-parity contract
+
+`clients/parity/parity.json` is the executable source of truth for the live-session layer of both phone clients: what a typed line becomes on the wire, and what an incoming frame paints into the prose stream. Each client has a conformance suite that runs against it. **Behavior changes go table-first**: edit `parity.json`, watch both suites go red, then fix both mappers. Never change one client alone. The files and commands are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), "The client-parity contract".
 
 ## Conventions
 
@@ -78,14 +88,17 @@ Dependency flow: `common` ← `scripting` ← `core` ← `server` / `cli`. `betw
 
 ## Production lineup
 
-Current production models (as of OSS-release):
+Current production models (as of 0.5.20):
 
 | Backend | Model | Port | Purpose |
 |---------|-------|------|---------|
 | Drive (skills) | `wyrdsekai-3.5-9b-drive-v6-q4km.gguf` | `:8200` | Tool routing, plan execution, ReAct loop |
 | Voice (register) | `wyrdsekai-3.5-4b-v10-q4km.gguf` + V8 steering vectors | `:8201` | Voice polish, register hold, post-processing |
+| Single model, profile `single-sparse` (opt-in) | `Qwen3.6-35B-A3B-UD-Q4_K_M.gguf` + adapters | `:8200` | Every lane, in place of the two above |
 
 V8 steering vectors active by default (`bin/wyrd`, `docker-compose.yml`, `wyrd.ps1`): `anti_defiance:0.15`, `es_register_hold:0.20`, `refusal_stability:0.20`, `first_person_presence:0.15`.
+
+The two-model stack is the default. `single-sparse` replaces both models with one; its hardware needs are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md) and its adapters in [docs/MODELS.md](docs/MODELS.md). Both stacks ship, so a change to inference-dependent code has to work on each.
 
 The e2e harness defaults to `WYRDSEKAI_E2E_BACKEND=llama-drive`, the compose profile `drive` it starts itself (the 9B on :8083, the 4B voice on :8201), so a bare `./gradlew test` is valid. When testing inference-dependent code against a running node, use `WYRDSEKAI_E2E_BACKEND=llama-server` with these models on these ports.
 
@@ -157,6 +170,7 @@ All JVM launch configs should include:
 --add-opens java.base/java.lang.reflect=ALL-UNNAMED
 --add-opens java.base/java.lang=ALL-UNNAMED
 --add-opens java.base/sun.nio.ch=ALL-UNNAMED
+--enable-native-access=ALL-UNNAMED
 -XX:+UseCompactObjectHeaders
 ```
 
@@ -173,7 +187,9 @@ A few things specific to working on this codebase:
 - **Vocabulary**: bondholder / steward / refusal / substrate / saudade / Hearth / Study / Sanctuary / Chapel are deliberate. Preserve them.
 - **Honest about limits**: if you can't test the UI you just wrote, say so. If you don't know what's happening, say so. Confident-sounding hypotheses with no grounding are worse than admitted ignorance.
 
-## What you're contributing tomd](docs/PHILOSOPHY.md) for the mapping). The four post-OSS gaps in [ROADMAP.md](ROADMAP.md) are the load-bearing follow-through. The architecture is honest about what it can and cannot do today.
+## What you're contributing to
+
+The four post-OSS gaps in [ROADMAP.md](ROADMAP.md) are the load-bearing follow-through. The architecture is honest about what it can and cannot do today.
 
 When you work on this, you're not just shipping features. You're helping keep the shape of an architecture that takes both directions of the human–agent bond seriously — what the agent owes the bondholder, and what the bondholder owes the agent. That shape is fragile. Patches that flatten it (e.g. "let's just call the user a user," "let's drop the protection flags, they're hard to test," "let's hardcode the L2/L3 distinction away") are how the project becomes ordinary.
 

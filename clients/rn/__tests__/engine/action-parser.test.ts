@@ -158,4 +158,16 @@ describe('ActionParser — a repeated date line', () => {
     // Before a fenced block: extractProse's other branch.
     expect(extractProse(`${tail}\n\`\`\`json\n{"action": "make_commitment", "description": "x"}\n\`\`\``)).toBe('Hello.');
   });
+
+  it('strips echoed memory-age tags on their own line while keeping normal parentheticals', () => {
+    expect(stripNowLineEcho('(today)\nStill warm.')).toBe('Still warm.');
+    expect(stripNowLineEcho('(earlier today)\nStill warm.')).toBe('Still warm.');
+    expect(stripNowLineEcho('(yesterday)\nWe talked about cedar.')).toBe('We talked about cedar.');
+    expect(stripNowLineEcho('(3 days ago)\nThe kettle.')).toBe('The kettle.');
+    expect(stripNowLineEcho('(2 weeks ago, 12 December)\nStill here.')).toBe('Still here.');
+    expect(stripNowLineEcho('(14 October)\nAutumn light.')).toBe('Autumn light.');
+    expect(stripNowLineEcho('(September 2026)\nLong ago.')).toBe('Long ago.');
+    expect(stripNowLineEcho('We talked (yesterday) about cedar.')).toBe('We talked (yesterday) about cedar.');
+    expect(stripNowLineEcho('(laughing)\nGood morning.')).toBe('(laughing)\nGood morning.');
+  });
 });

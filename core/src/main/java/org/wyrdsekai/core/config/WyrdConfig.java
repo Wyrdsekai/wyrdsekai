@@ -480,16 +480,52 @@ public final class WyrdConfig {
     }
 
     /**
-     * hermod: data domains RESIDENT on this device (comma-separated).
-     * Declared by the deployment, never inferred — what counts as
-     * "photos live here" is a human judgment. Empty = no domain-scoped
-     * work may be routed TO this device.
+     * Hermod 0.4.0 local Program API base URL (default {@code http://127.0.0.1:4220}).
+     * Active only when a program key is configured via {@link #hermodKey()}, TheSafe slot
+     * {@code hermod.program.key}, or {@link #hermodKeyFile()}.
      */
-    public List<String> hermodDataDomains() {
-        var raw = resolve("WYRDSEKAI_HERMOD_DOMAINS", "hermod.data_domains", () -> "");
-        return raw == null || raw.isBlank() ? List.of()
-            : Arrays.stream(raw.split(",")).map(String::trim)
-                .filter(d -> !d.isBlank()).toList();
+    public String hermodUrl() {
+        var v = resolve("WYRDSEKAI_HERMOD_URL", "hermod.url", () -> "http://127.0.0.1:4220");
+        return v == null || v.isBlank() ? "http://127.0.0.1:4220" : v.strip();
+    }
+
+    /** Hermod 0.4.0 program Bearer key ({@code hermod-...}). Blank = check TheSafe / key file. */
+    public String hermodKey() {
+        var v = resolve("WYRDSEKAI_HERMOD_KEY", "hermod.key", () -> "");
+        return v == null ? "" : v.strip();
+    }
+
+    /** Optional path to a file containing the Hermod program Bearer key (default {@code <dataDir>/hermod.key}). */
+    public String hermodKeyFile() {
+        var v = resolve("WYRDSEKAI_HERMOD_KEY_FILE", "hermod.key_file", () -> "");
+        return v == null ? "" : v.strip();
+    }
+
+    /** Optional preferred model id to request from Hermod when a turn names {@code default}. */
+    public String hermodModel() {
+        var v = resolve("WYRDSEKAI_HERMOD_MODEL", "hermod.model", () -> "");
+        return v == null ? "" : v.strip();
+    }
+
+    /**
+     * Optional explicit stdio MCP command for Hermod (e.g. {@code hermod mcp wyrdsekai}).
+     * When blank and a program key is configured, Wyrdsekai connects its built-in HTTP-backed
+     * Hermod MCP transport against {@link #hermodUrl()} so both house programs and per-person
+     * programs work uniformly.
+     */
+    public String hermodMcpCommand() {
+        var v = resolve("WYRDSEKAI_HERMOD_MCP_COMMAND", "hermod.mcp.command", () -> "");
+        return v == null ? "" : v.strip();
+    }
+
+    /**
+     * Whether Wyrdsekai listens for incoming house questions on Hermod's Program door
+     * ({@code POST /v1/house/serve}). Default {@code true}; inert when no Hermod key is
+     * configured, and stops cleanly if Hermod refuses (e.g. a per-person key rather than
+     * a {@code --house} program).
+     */
+    public boolean hermodServe() {
+        return !"false".equalsIgnoreCase(resolve("WYRDSEKAI_HERMOD_SERVE", "hermod.serve", () -> "true").trim());
     }
 
     /** "think" | "nothink" — maps to chat_template_kwargs enable_thinking. */

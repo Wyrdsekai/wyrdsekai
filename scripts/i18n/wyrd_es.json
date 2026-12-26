@@ -1460,7 +1460,7 @@
   "brain.move.night_no_trainer": "El entrenador nocturno no está instalado en este nodo (wyrd brain setup lo trae), así que su voz no puede llevarse antes del traslado.",
   "brain.move.forced": "--force: la puerta no pasó y pediste el traslado de todos modos. Queda en el registro; la guardia de la mañana la vigila esta semana.",
   "brain.move.sheet_after": "Para que lo leas: sus respuestas reales y las del modelo grande a las mismas preguntas, mezcladas (A/B). Nada depende de ello; es cómo sonaba, antes y ahora.",
-  "usage.cmd.hermod": "  hermod       El portador de cómputo: grant <dominio> <clase-de-dispositivo> [--days N] / grants",
+  "usage.cmd.hermod": "  hermod       Grupo de modelos Hermod 0.4.0: setup / status / grants / models / proposals",
   "update.now.from_peer": "Tomando {0} de {1}, un nodo de esta casa (luego se comprueba con las sumas de la propia versión)...",
   "update.now.peer_missed": "Ese nodo no lo tenía; se descarga de la versión publicada.",
   "update.status.peer": "casa: {0} ejecuta {1}; este nodo puede tomarlo de ahí (wyrd update now)",

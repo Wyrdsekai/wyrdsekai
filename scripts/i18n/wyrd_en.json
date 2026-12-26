@@ -1460,7 +1460,7 @@
   "brain.move.night_no_trainer": "The night trainer is not set up on this node (wyrd brain setup brings it), so her voice cannot be carried over before the move.",
   "brain.move.forced": "--force: the gate did not pass and you asked for the move anyway. Kept in the record; the morning guard watches her this week.",
   "brain.move.sheet_after": "For you to read: her real replies and the large model's on the same prompts, mixed (A/B). Nothing hangs on it; it is how she sounded, then and now.",
-  "usage.cmd.hermod": "  hermod       The compute carrier: grant <domain> <device-class> [--days N] / grants",
+  "usage.cmd.hermod": "  hermod       Hermod 0.4.0 house pool: setup / status / grants / models / proposals",
   "update.now.from_peer": "Taking {0} from {1}, a node of this household (then checked against the release's own checksums)...",
   "update.now.peer_missed": "That node did not have it; downloading from the release instead.",
   "update.status.peer": "household: {0} runs {1}; this node can take it from there (wyrd update now)",

@@ -1185,14 +1185,23 @@ object ActionParser {
      */
     private val NOW_LINE_ECHO = Regex("""(?m)^[ \t]*\[(?:Now|Asked):[^\]\n]*\]?[ \t]*(?:\n|$)""")
 
+    private val MEMORY_AGE_ECHO = Regex(
+        """(?im)^[ \t]*\((?:today|earlier today|yesterday|\d+ days ago|\d+ weeks? ago,\s+\d{1,2} [A-Za-z]+|\d{1,2} [A-Za-z]+|[A-Za-z]+ \d{4})\)[ \t]*(?:\n|$)"""
+    )
+
     /**
-     * [text] without a date line the model repeated from its request. The phone had no
-     * such strip, so the line was said aloud, and in study mode written into her journal,
-     * as it came. Trimmed when a line was removed; otherwise [text] itself.
+     * [text] without a date line or memory-age tag the model repeated from its request.
+     * The phone had no such strip, so the line was said aloud, and in study mode written
+     * into her journal, as it came. Trimmed when a line was removed; otherwise [text] itself.
      */
     fun stripNowLineEcho(text: String): String {
-        if (!text.contains("[Now:") && !text.contains("[Asked:")) return text
-        val cleaned = NOW_LINE_ECHO.replace(text, "")
+        var cleaned = text
+        if (cleaned.contains("[Now:") || cleaned.contains("[Asked:")) {
+            cleaned = NOW_LINE_ECHO.replace(cleaned, "")
+        }
+        if (cleaned.contains('(')) {
+            cleaned = MEMORY_AGE_ECHO.replace(cleaned, "")
+        }
         return if (cleaned == text) text else cleaned.trim()
     }
 

@@ -1,7 +1,10 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
+
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.kotlinSerialization)
-    alias(libs.plugins.androidLibrary)
+    alias(libs.plugins.androidKotlinMultiplatformLibrary)
     alias(libs.plugins.composeMultiplatform)
     alias(libs.plugins.composeCompiler)
 }
@@ -43,18 +46,38 @@ val downloadOnnxRuntimeIos = tasks.register("downloadOnnxRuntimeIos") {
 
 kotlin {
     // jvmSharedMain: code both JVM targets (Android, desktop) share — the sealed
-    // tunnel / sealed request primitives ( W3).
+    // tunnel / sealed requests primitives ( W3).
     @OptIn(org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi::class)
     applyDefaultHierarchyTemplate {
         common {
             group("jvmShared") {
-                withAndroidTarget()
+                withCompilations { it.target.platformType == KotlinPlatformType.androidJvm }
                 withJvm()
             }
         }
     }
 
-    androidTarget()
+    android {
+        namespace = "org.wyrdsekai.app.shared"
+        compileSdk = libs.versions.android.compileSdk.get().toInt()
+        minSdk = libs.versions.android.minSdk.get().toInt()
+
+        androidResources {
+            enable = true
+        }
+
+        // JVM unit tests run the network code against android.jar stubs;
+        // android.util.Log answers 0 instead of throwing.
+        withHostTestBuilder {
+            sourceSetTreeName = "test"
+        }.configure {
+            isReturnDefaultValues = true
+        }
+
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
     jvm("desktop")
 
     // iOS targets
@@ -86,11 +109,11 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             // Compose Multiplatform
-            implementation(compose.runtime)
-            implementation(compose.foundation)
-            implementation(compose.material3)
-            implementation(compose.materialIconsExtended)
-            implementation(compose.components.resources)
+            implementation(libs.compose.runtime)
+            implementation(libs.compose.foundation)
+            implementation(libs.compose.material3)
+            implementation(libs.compose.material.icons.extended)
+            implementation(libs.compose.components.resources)
 
             // Ktor
             implementation(libs.ktor.client.core)
@@ -162,6 +185,12 @@ kotlin {
             // seam from Kotlin (RealLlamatikBridge), no Swift framework linking.
             implementation("com.llamatik:library:1.8.0")
         }
+
+        // Preserve existing Android host unit tests in src/androidUnitTest/kotlin
+        // under AGP 9/10's androidHostTest source set.
+        getByName("androidHostTest") {
+            kotlin.srcDir("src/androidUnitTest/kotlin")
+        }
     }
 }
 
@@ -171,51 +200,5 @@ configurations.configureEach {
     resolutionStrategy {
         force("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
         force("org.jetbrains.kotlinx:kotlinx-datetime-jvm:0.7.1")
-    }
-}
-
-android {
-    namespace = "org.wyrdsekai.app.shared"
-    compileSdk = libs.versions.android.compileSdk.get().toInt()
-    defaultConfig {
-        minSdk = libs.versions.android.minSdk.get().toInt()
-        ndk {
-            // Ship = ARM64 phones only. Emulator/CI builds override from the CLI
-            // (no source edit): ./gradlew :androidApp:assembleDebug -PwyrdAbis=x86_64
-            // Comma-separated for multi-ABI, e.g. -PwyrdAbis=arm64-v8a,x86_64.
-            val wyrdAbis = (findProperty("wyrdAbis") as? String)
-                ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
-            abiFilters += (wyrdAbis ?: listOf("arm64-v8a"))
-        }
-    }
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-    // JVM unit tests run the network code against android.jar stubs;
-    // android.util.Log answers 0 instead of throwing.
-    testOptions {
-        unitTests.isReturnDefaultValues = true
-    }
-
-    // llama.cpp JNI — only builds if llama.cpp source is present
-    val llamaCppDir = file("${projectDir}/../llama.cpp")
-    if (llamaCppDir.exists()) {
-        externalNativeBuild {
-            cmake {
-                path = file("src/androidMain/jni/CMakeLists.txt")
-                version = "3.22.1+"
-            }
-        }
-        defaultConfig {
-            externalNativeBuild {
-                cmake {
-                    arguments += listOf(
-                        "-DLLAMA_CPP_DIR=${llamaCppDir.absolutePath}",
-                        "-DANDROID_STL=c++_shared",
-                    )
-                }
-            }
-        }
     }
 }

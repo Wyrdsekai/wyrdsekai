@@ -192,9 +192,13 @@ PRODUCT_TEXT = re.compile(
     r"^\W{0,3}(?:i found some relevant information:|encontré información relevante:|関連する情報が見つかりました[:：]"
     r"|my bunshin (?:came back|made progress|couldn't do|ran out of budget)|i called my bunshin back"
     r"|my familiar(?: came back| got stuck| ran out of budget|['’]s attempt ended))", re.I)
-# The date line a request carries ("[Now: …]", a replay's "[Asked: …]", 2026-09-23) repeated at the
+# The date line a request carries ("[Now: …]", a replay's "[Asked: …]", 2026-09-23) or a
+# memory-age tag ("(yesterday)", "(3 weeks ago, 24 November)", "(March 2025)") repeated at the
 # head of her reply is the prompt, not her words.
-NOW_LINE_ECHO = re.compile(r"^\s*\[(?:now|asked):", re.I)
+NOW_LINE_ECHO = re.compile(
+    r"^\s*(?:\[(?:now|asked):"
+    r"|\((?:today|earlier today|yesterday|\d+\s+days\s+ago"
+    r"|\d+\s+weeks?\s+ago,\s+\d{1,2}\s+[a-z]+|\d{1,2}\s+[a-z]+|[a-z]+\s+\d{4})\))", re.I)
 # The first-run greeter's script (Companions.SYSTEM_PROMPT, "a companion that helps people organize
 # their digital world") said as hers: "I'm mia. I help people organize their digital world…" trained
 # in her 09:16 night on 2026-09-23 on the household node. The model says it to the person as often

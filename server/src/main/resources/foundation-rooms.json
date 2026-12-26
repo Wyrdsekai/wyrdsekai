@@ -688,7 +688,7 @@
       {
         "id": "hermod-grant-stone",
         "name": "grant stone",
-        "description": "A rune-cut stone that remembers which kinds of household data may travel to which kinds of device. Touch it to read the household's standing grants.",
+        "description": "A rune-cut stone that shows what this house allows Wyrdsekai to do under Hermod. Touch it to read the standing grants.",
         "takeable": false
       }
     ],

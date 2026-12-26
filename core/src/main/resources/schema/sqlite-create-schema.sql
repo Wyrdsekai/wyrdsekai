@@ -1217,3 +1217,27 @@ CREATE TABLE IF NOT EXISTS steward_audit(
     approved INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_steward_audit_ts ON steward_audit(ts);
+
+-- Append-only per-version text archive of soul fragments (migration 26).
+CREATE TABLE IF NOT EXISTS soul_fragment_history (
+    did TEXT NOT NULL,
+    manifest_version INTEGER NOT NULL,
+    fragment_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    label TEXT,
+    text TEXT NOT NULL,
+    formative INTEGER NOT NULL DEFAULT 0,
+    confidence REAL NOT NULL DEFAULT 0.5,
+    reinforcement_count INTEGER NOT NULL DEFAULT 1,
+    first_observed BIGINT,
+    last_confirmed BIGINT,
+    valid_from BIGINT,
+    superseded_at BIGINT,
+    superseded_by TEXT,
+    kind TEXT NOT NULL DEFAULT 'NARRATIVE',
+    scene_id TEXT,
+    archived_at TEXT NOT NULL,
+    PRIMARY KEY (did, manifest_version, fragment_id)
+);
+CREATE INDEX IF NOT EXISTS idx_soul_fragment_history_frag
+    ON soul_fragment_history (did, fragment_id, manifest_version);

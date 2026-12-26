@@ -1,4 +1,4 @@
-# Builds Wyrdsekai.Tray.exe — the Windows desktop shell (tray + WebView2 + onboarding wizard).
+﻿# Builds Wyrdsekai.Tray.exe — the Windows desktop shell (tray + WebView2 + onboarding wizard).
 # Requires the .NET SDK 10+ (LTS) on the build host (windows-node):  winget install Microsoft.DotNet.SDK.10
 # Output: packaging/windows/tray/out/Wyrdsekai.Tray.exe  (self-contained single-file, win-x64)
 #
@@ -10,7 +10,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-if (-not $Version) { $Version = "0.5.20" }
+if (-not $Version) { $Version = "0.5.21" }
 
 $proj = Join-Path $PSScriptRoot "tray\Wyrdsekai.Tray.csproj"
 $out  = Join-Path $PSScriptRoot "tray\out"

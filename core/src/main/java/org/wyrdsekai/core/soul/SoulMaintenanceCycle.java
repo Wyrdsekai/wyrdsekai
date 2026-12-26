@@ -816,7 +816,7 @@ public final class SoulMaintenanceCycle {
                 // The old fragment is not deleted: it is marked superseded and kept, so
                 // the record shows what she was described as and when that stopped
                 // being current. Only one prior generation is retained in the live set
-                // — older ones remain in manifest history, which keeps every version.
+                // — older ones remain in soul_fragment_history (SqlSoulStore.loadHistorical).
                 // The archived copy MUST NOT keep the live id. The extractor uses
                 // stable ids ("style-guide"), the fragment table is keyed on
                 // (did, fragment_id), and the first version of this fix put both the

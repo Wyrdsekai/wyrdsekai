@@ -29,6 +29,7 @@ llama.cpp/
 
 # NDK CMake build cache
 shared/.cxx/
+androidApp/.cxx/
 
 # Fastlane
 **/fastlane/report.xml

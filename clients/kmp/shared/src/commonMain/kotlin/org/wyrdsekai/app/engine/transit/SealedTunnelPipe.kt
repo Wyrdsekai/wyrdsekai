@@ -21,7 +21,7 @@ import org.wyrdsekai.app.i18n.currentUiStrings
  * `.open` carries only the phone's ephemeral key. The home's first `.down`
  * frame carries its own; from then on every frame both ways is sealed, and the
  * first sealed frame up is what the plaintext open used to carry ([openBody]:
- * the session token or the hermod door). Frames [send] before the handshake
+ * the session token or guest flag). Frames [send] before the handshake
  * completes are held and sealed in order once it does.
  *
  * Without the home's key (a phone paired before 0.5.0) nothing is sent: the
